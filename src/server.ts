@@ -1,5 +1,6 @@
 import { buildApp, type App } from "./app.js"
 import { env } from "#config/env.js"
+import { startCacheCleanup } from "#cache/cache.js"
 import { logger } from "#core/logger.js"
 import { startProductSync } from "#modules/master-data/product-sync/product-sync.scheduler.js"
 import { startQuotationExpiry } from "#modules/sales/quotations/quotations.service.expiry.js"
@@ -9,11 +10,12 @@ try {
   app = await buildApp()
   await app.listen({ host: env.HOST, port: env.PORT })
   app.log.info(`API docs: http://localhost:${env.PORT}/docs`)
-  // Daily jobs. Here, not in buildApp, so tests and scripts that build the app don't run them.
+  // Repeating jobs. Here, not in buildApp, so tests and scripts that build the app don't run them.
   startQuotationExpiry()
   startProductSync()
+  startCacheCleanup()
 } catch (err) {
-  // Usually Postgres unreachable or wrong credentials in .env (DATABASE_URL). Redis being down doesn't stop startup.
+  // Usually Postgres unreachable or wrong credentials in .env (DATABASE_URL).
   logger.fatal({ err }, "failed to start")
   process.exit(1)
 }

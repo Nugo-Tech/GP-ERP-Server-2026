@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { Prisma } from "#generated/prisma/client.js"
 import { lineAmounts, quotationTotals, serviceTotals } from "#money/lineAmounts.js"
-import { ALLOWED_FROM, changesPrices, confirmationProblem, partPrices, repairInvoiceTotals } from "../repair-invoices.rules.js"
+import { ALLOWED_FROM, canFinalize, changesPrices, confirmationProblem, lacksMethod, partPrices, repairInvoiceTotals } from "../repair-invoices.rules.js"
 import { createRepairInvoiceBody, updateRepairInvoiceBody } from "../repair-invoices.schema.js"
 
 const d = (value: number | string) => new Prisma.Decimal(value)
@@ -104,8 +104,8 @@ describe("changesPrices (REPAIR_INVOICES.CHANGE_PRICES, D27)", () => {
 describe("createRepairInvoiceBody", () => {
   const body = { repairId: 1, paymentMethod: "cash" }
 
-  it("needs the payment method, and details only with a cheque or a bank transfer", () => {
-    expect(createRepairInvoiceBody.safeParse({ repairId: 1 }).success).toBe(false)
+  it("may leave out the payment method (a free one has none), and takes details only with a cheque or a bank transfer", () => {
+    expect(createRepairInvoiceBody.parse({ repairId: 1 }).paymentMethod).toBeNull()
     expect(createRepairInvoiceBody.safeParse({ ...body, paymentDetails: "BOC 123" }).success).toBe(false)
     expect(createRepairInvoiceBody.safeParse({ ...body, paymentMethod: "cheque", paymentDetails: "BOC 123" }).success).toBe(true)
   })
@@ -147,11 +147,37 @@ describe("confirmationProblem", () => {
   })
 })
 
+describe("canFinalize", () => {
+  it("a 0.00 invoice straight from its draft", () => {
+    expect(canFinalize("draft", d(0))).toBe(true)
+  })
+
+  it("one with something to pay only once its payment or credit is confirmed", () => {
+    expect(canFinalize("draft", d("2950.59"))).toBe(false)
+    expect(canFinalize("paymentConfirmed", d("2950.59"))).toBe(true)
+    expect(canFinalize("creditConfirmed", d("2950.59"))).toBe(true)
+  })
+
+  it("never one already finalized or cancelled", () => {
+    for (const status of ["finalized", "cancelled", "cancelledAfterFinalized"] as const) {
+      expect(canFinalize(status, d(0))).toBe(false)
+      expect(canFinalize(status, d(10))).toBe(false)
+    }
+  })
+})
+
+describe("lacksMethod", () => {
+  it("only a free invoice may have no payment method", () => {
+    expect(lacksMethod(d(0), null)).toBe(false)
+    expect(lacksMethod(d("0.01"), null)).toBe(true)
+    expect(lacksMethod(d(1180), "cash")).toBe(false)
+  })
+})
+
 describe("ALLOWED_FROM", () => {
-  it("goes draft → confirmed → finalized, and undo goes back to draft", () => {
+  it("is edited and confirmed as a draft, and undo goes back to draft", () => {
     expect(ALLOWED_FROM.confirm).toEqual(["draft"])
     expect(ALLOWED_FROM.edit).toEqual(["draft"])
-    expect(ALLOWED_FROM.finalize).toEqual(["paymentConfirmed", "creditConfirmed"])
     expect(ALLOWED_FROM.undoConfirmation).toEqual(["paymentConfirmed", "creditConfirmed"])
   })
 

@@ -114,7 +114,7 @@ const csv = (rows: Record<string, unknown>[]) =>
 // The old system had one branch: everything it made belongs to the Main Branch (01).
 const mainBranchId = (await db.branch.findUniqueOrThrow({ where: { code: "01" }, select: { id: true } })).id
 
-// The company timezone, read directly: getSettings() goes through the Redis cache, which would keep this script running.
+// The company timezone, read directly: getSettings() goes through the cache, which this script doesn't need.
 const timezone = (await db.setting.findUnique({ where: { id: 1 }, select: { timezone: true } }))?.timezone ?? "Asia/Colombo"
 // The day in the company timezone, as a @db.Date value.
 const dayOf = (date: Date) => new Date(`${new Intl.DateTimeFormat("en-CA", { timeZone: timezone }).format(date)}T00:00:00.000Z`)

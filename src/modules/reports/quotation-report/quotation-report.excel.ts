@@ -131,7 +131,7 @@ export async function quotationReportExcel(query: QuotationReportQuery) {
         lineNo: line.lineNo,
         sku: line.product.sku,
         description: line.description,
-        quantity: line.quantity,
+        quantity: line.quantity.toNumber(),
         unitPrice: amount(line.unitPrice),
         discountType: discountTypes[line.discountType] ?? line.discountType,
         discountValue: amount(line.discountValue),

@@ -170,7 +170,7 @@ describe("products", () => {
         const res = await adjust(serialId, { reason: "Found", add: [{ serialNumber: serial(1).toLowerCase() }, { serialNumber: serial(3) }, { serialNumber: serial(3) }] })
         expect(res.statusCode).toBe(409)
         expect(res.json().error).toMatchObject({ code: "SERIAL_NUMBERS_TAKEN", details: { serialNumbers: [serial(1).toLowerCase(), serial(3)] } })
-        expect((await db.product.findUniqueOrThrow({ where: { id: serialId } })).stockAvailable).toBe(2)
+        expect((await db.product.findUniqueOrThrow({ where: { id: serialId } })).stockAvailable).toEqual(2)
       })
 
       it("remove units in stock: stock goes down by as many", async () => {
@@ -197,7 +197,7 @@ describe("products", () => {
         const refused = await adjust(serialId, { quantity: -2, reason: "Count" })
         expect(refused.statusCode).toBe(409)
         expect(refused.json().error).toMatchObject({ code: "SERIALS_NEEDED", details: { short: 1 } })
-        expect((await db.product.findUniqueOrThrow({ where: { id: serialId } })).stockAvailable).toBe(3)
+        expect((await db.product.findUniqueOrThrow({ where: { id: serialId } })).stockAvailable).toEqual(3)
 
         expect((await adjust(serialId, { quantity: -1, reason: "Count" })).json().product.stockAvailable).toBe(2)
         expect((await adjust(serialId, { quantity: 1, reason: "Count" })).json().product.stockAvailable).toBe(3)
@@ -231,7 +231,7 @@ describe("products", () => {
       let approver: TestUser
       const decide = (adjustmentId: number, action: string, who: TestUser, payload?: object) =>
         app.inject({ method: "POST", url: `/api/v1/products/stock-adjustments/${adjustmentId}/${action}`, headers: { cookie: who.cookie }, payload })
-      const stockOf = async (productId: string) => (await db.product.findUniqueOrThrow({ where: { id: productId } })).stockAvailable
+      const stockOf = async (productId: string) => (await db.product.findUniqueOrThrow({ where: { id: productId } })).stockAvailable.toNumber()
 
       beforeAll(async () => {
         approver = await signIn(app, ["STOCK_ADJUSTMENTS.VIEW", "STOCK_ADJUSTMENTS.APPROVE", "STOCK_ADJUSTMENTS.REJECT", "PRODUCTS.ADJUST_STOCK"])
@@ -411,7 +411,7 @@ describe("products", () => {
     expect(res.json()).toMatchObject({ additionalInfo: null, modifiedBy: user.id })
   })
 
-  it("serves repeat reads from Redis and refreshes after a DB change made outside the app", async () => {
+  it("serves repeat reads from the cache and refreshes after a DB change made outside the app", async () => {
     const url = `/api/v1/products/${id}`
     await app.inject({ url, headers: { cookie: user.cookie } })
     expect((await app.inject({ url, headers: { cookie: user.cookie } })).headers["x-cache"]).toBe("HIT")

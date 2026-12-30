@@ -4,7 +4,7 @@ import { AppError, BadRequestError } from "#http/errors.js"
 import { AmountError, documentAmounts, formatHundredths, parseHundredths, type LineInput } from "./documentAmounts.js"
 
 // The server's bridge to documentAmounts.ts, which knows nothing of the database or HTTP: the database's Decimal
-// columns ↔ its whole hundredths (cents, or hundredths of a % for rates), and its refusals → a 400. Nothing is rounded
+// columns ↔ its whole hundredths (cents, hundredths of a unit for quantities, or hundredths of a % for rates), and its refusals → a 400. Nothing is rounded
 // here: a value with more than 2 decimals is refused, not cut.
 
 /** Decimal → hundredths: 1250.5 → 125050n, 18 → 1800n. */
@@ -32,7 +32,7 @@ export function calculateAmounts<Line extends LineInput>(lines: Line[]) {
 /** A line's saved figures, as a document's service builds them for the database. */
 interface BuiltLine {
   lineNo: number
-  productId: string
+  productId: string | null // null: a credit note's service charge
   taxRate: Prisma.Decimal
   subtotal: Prisma.Decimal
   discountAmount: Prisma.Decimal

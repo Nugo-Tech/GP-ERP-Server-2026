@@ -56,7 +56,7 @@ How one request flows through these files:
 Browser ──HTTP──▶ /api/v1/suppliers/…
                     │
   platform/security/auth.plugin.ts    session cookie → user → permission check  (401 / 403)
-  platform/cache/route-cache.plugin   GET served from Redis if cached           (x-cache: HIT)
+  platform/cache/route-cache.plugin   GET served from the cache if there        (x-cache: HIT)
                     │
   modules/master-data/suppliers/suppliers.routes.ts    validates with suppliers.schema.ts   (400)
   modules/master-data/suppliers/suppliers.service.ts   business rules, Prisma queries       (404 / 409)
@@ -484,7 +484,7 @@ The resulting API:
 
 1. It reads the `sid` cookie. With no cookie, or an expired or unknown session, the request gets **401
    `UNAUTHENTICATED`**, and the frontend sends the user to `/login`.
-2. It loads the user and their role's permissions (`current-user.ts`, cached in Redis). A deactivated user gets 401.
+2. It loads the user and their role's permissions (`current-user.ts`, cached). A deactivated user gets 401.
 3. If the route has `config.permission` and the user's role doesn't grant it, the request gets **403 `FORBIDDEN`** with
    `details: { permission }`.
 4. It sets `req.user` (the signed-in user) and `actorOf(req)` (`{ id, sessionId }`, which you pass to services).
@@ -536,14 +536,14 @@ export class SupplierHasOpenOrdersError extends AppError {
 On every **GET** route, `config: { cache: ["Supplier"] }` lists **every table the response reads**. If a response also
 joins `User`, list `["Supplier", "User"]`.
 
-- Responses are cached in Redis. The header `x-cache: HIT/MISS` shows which one you got.
+- Responses are cached (in Postgres). The header `x-cache: HIT/MISS` shows which one you got.
 - Any write to a listed table, from the app or straight SQL, fires the table's `notify_change` trigger (added by
   `npm run db:migrate`), which clears those entries.
 - Access is checked before a cached response is served.
 - Writes (POST/PATCH/DELETE) don't need a cache config.
 - Outside routes, use `cache.remember()` from `#cache/cache.js`.
 
-If Redis is down, everything still works, just uncached.
+If the cache can't be read, everything still works, just uncached.
 
 ---
 
@@ -555,7 +555,7 @@ If Redis is down, everything still works, just uncached.
 | Route mounted | `test/app.test.ts` → "mounts every module" | add `"/api/v1/suppliers"` to the list |
 | Access matrix | `test/app.test.ts` → "%s %s requires %s" | **add every new route** with its permission (below) |
 | Schema unit test (optional) | `src/modules/master-data/suppliers/tests/suppliers.schema.test.ts` | defaults, and that PATCH doesn't reset fields |
-| Integration | `src/modules/master-data/suppliers/tests/suppliers.int.test.ts` | real DB + Redis (copy this file) |
+| Integration | `src/modules/master-data/suppliers/tests/suppliers.int.test.ts` | real DB (copy this file) |
 
 Access matrix rows (`test/app.test.ts`); declare `const aSupplierId = "SUP00002"` next to `aCategoryId`. The id must
 match the route's id format, or the request fails validation (400) instead of the permission check (403):

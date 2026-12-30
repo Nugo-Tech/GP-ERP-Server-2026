@@ -23,10 +23,14 @@ describe("parseStockChange", () => {
     expect(z.encode(stockLevel, level!)).toEqual(payload)
   })
 
+  it("reads a fraction of a unit", () => {
+    expect(parseStockChange(JSON.stringify({ ...payload, stockAvailable: 1.5 }))).toMatchObject({ stockAvailable: 1.5 })
+  })
+
   it.each([
     ["not JSON", "PROD000001"],
     ["a missing field", JSON.stringify({ ...payload, stockAvailable: undefined })],
-    ["a fractional stock", JSON.stringify({ ...payload, stockAvailable: 1.5 })],
+    ["a stock in text", JSON.stringify({ ...payload, stockAvailable: "1.5" })],
     ["a negative version", JSON.stringify({ ...payload, stockVersion: -1 })],
     ["no on hand per warehouse", JSON.stringify({ ...payload, stockOnHand: undefined })],
   ])("rejects %s", (_, text) => {

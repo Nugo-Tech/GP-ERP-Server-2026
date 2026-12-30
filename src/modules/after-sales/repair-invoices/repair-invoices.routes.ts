@@ -33,7 +33,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
       schema: { querystring: listRepairInvoicesQuery, response: { 200: repairInvoicePage } },
       config: {
         permission: "REPAIR_INVOICES.VIEW",
-        cache: ["Invoice", "Customer", "Repair", "RepairReceivedNote", "RepairReceivedNoteItem", "User"],
+        cache: ["Invoice", "Quotation", "Customer", "Repair", "RepairReceivedNote", "RepairReceivedNoteItem", "User"],
       },
     },
     (req) => listRepairInvoices(req.query),
@@ -56,7 +56,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
       schema: { params: repairInvoiceIdParams, response: { 200: repairInvoice } },
       config: {
         permission: "REPAIR_INVOICES.VIEW",
-        cache: ["Invoice", "InvoiceItem", "Customer", "Product", "Repair", "RepairSerialItem", "SerialItem", "RepairReceivedNote", "RepairReceivedNoteItem", "User"],
+        cache: ["Invoice", "InvoiceItem", "Quotation", "Customer", "Product", "Repair", "RepairSerialItem", "SerialItem", "RepairReceivedNote", "RepairReceivedNoteItem", "User"],
       },
     },
     (req) => getRepairInvoice(req.params.id),
@@ -73,7 +73,10 @@ const routes: FastifyPluginAsyncZod = async (app) => {
           "one that isn't cancelled). One line per spare part, priced from the product unless `prices` says otherwise, " +
           "no discounts, plus the repair's service charge unless `serviceCharge` is sent, each with VAT. The customer is " +
           "the note's unless `customerId` is sent (required for a non-GP item: 400). Other prices or another charge need " +
-          "`REPAIR_INVOICES.CHANGE_PRICES` (403). Moves no stock.",
+          "`REPAIR_INVOICES.CHANGE_PRICES` (403). Moves no stock. With `quotationId` the customer, lines, charge and amounts " +
+          "are the quotation's to the cent and it starts confirmed as the quotation was (409 `QUOTATION_STATUS` when one with something to pay " +
+          "isn't confirmed, `PARTS_CHANGED` when the repair's parts are no longer the ones quoted; 400 when `paymentMethod` doesn't fit); " +
+          "the quotation becomes invoiceCreated. Without it the repair can't have an open quotation (409 `QUOTATION_OPEN`).",
       },
       config: { permission: "REPAIR_INVOICES.CREATE" },
     },
@@ -90,7 +93,8 @@ const routes: FastifyPluginAsyncZod = async (app) => {
         description:
           "Drafts only (409 `REPAIR_INVOICE_STATUS`; a confirmed one is undone first). Sending `prices` or `serviceCharge` prices every line again (current cost " +
           "and VAT rate); a part whose price isn't sent keeps its own. Changing a price or the charge needs " +
-          "`REPAIR_INVOICES.CHANGE_PRICES` (403); sending the ones it has isn't a change.",
+          "`REPAIR_INVOICES.CHANGE_PRICES` (403); sending the ones it has isn't a change. One made from a quotation keeps its " +
+          "customer, prices and charge (409 `QUOTED_INVOICE`).",
       },
       config: { permission: "REPAIR_INVOICES.EDIT" },
     },
@@ -105,7 +109,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
         response: { 200: repairInvoice },
         description:
           "A draft paid with a method other than Credit becomes paymentConfirmed (409 `REPAIR_INVOICE_STATUS`, " +
-          "`CONFIRMATION_MISMATCH`). Written to the job's history.",
+          "`CONFIRMATION_MISMATCH`, also when it is 0.00: it is finalized without confirming). Written to the job's history.",
       },
       config: { permission: "REPAIR_INVOICES.CONFIRM_PAYMENT" },
     },
@@ -147,7 +151,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
         params: repairInvoiceIdParams,
         response: { 200: repairInvoice },
         description:
-          "Payment or credit confirmed only (409 `REPAIR_INVOICE_STATUS`). Gives the invoice number and starts each part's warranty; the repair " +
+          "Payment or credit confirmed, or a 0.00 draft (409 `REPAIR_INVOICE_STATUS`). Gives the invoice number and starts each part's warranty; the repair " +
           "and its repair received note become issued. Moves no stock (the parts left it when the repair was completed).",
       },
       config: { permission: "REPAIR_INVOICES.FINALIZE" },

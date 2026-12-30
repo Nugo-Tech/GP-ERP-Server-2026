@@ -1,5 +1,6 @@
 import { Prisma, type InvoiceStatus } from "#generated/prisma/client.js"
 import { db } from "#core/db.js"
+import { sumQuantities } from "#money/quantities.js"
 import type { Actor } from "#security/auth.plugin.js"
 import { commit, lockProducts, release, returnIssued } from "#modules/warehouse/stock/stock.service.js"
 import { assertStockWithoutSerialCovers } from "#modules/warehouse/serial-items/serial-items.service.units.js"
@@ -32,7 +33,7 @@ export async function finalizeStock(
   await commit(tx, needs, { invoiceId, reference: invoiceNumber, remarks: "Invoice finalized" }, actor)
   for (const { productId, quantity } of needs) {
     const scanned = await tx.serialItem.count({ where: { invoiceId, productId, status: "sold" } })
-    await assertStockWithoutSerialCovers(tx, productId, quantity - scanned)
+    await assertStockWithoutSerialCovers(tx, productId, quantity.sub(scanned))
   }
 }
 
@@ -116,6 +117,6 @@ async function stillCommitted(tx: Prisma.TransactionClient, invoiceId: number, n
   const onTransfers = await invoiceStockOnTransfers(tx, invoiceId)
   return needs.map(({ productId, quantity }) => ({
     productId,
-    quantity: quantity - onTransfers.filter((line) => line.productId === productId).reduce((total, line) => total + line.quantity, 0),
+    quantity: quantity.sub(sumQuantities(onTransfers.filter((line) => line.productId === productId).map((line) => line.quantity))),
   }))
 }

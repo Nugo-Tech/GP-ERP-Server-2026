@@ -1,8 +1,9 @@
 import { z } from "zod"
-import { dateOnly, money } from "#http/fields.js"
+import { dateOnly, money, quantity } from "#http/fields.js"
 import { pageQuery, pageResult } from "#http/pagination.js"
 import { quotationStatus, invoiceType } from "#modules/sales/quotations/quotations.schema.js"
 import { invoiceStatus, paymentMethod } from "#modules/sales/invoices/invoices.schema.js"
+import { creditNoteStatus, creditNoteType } from "#modules/sales/credit-notes/credit-notes.schema.js"
 import { deliveryNoteStatus } from "#modules/sales/delivery-notes/delivery-notes.schema.js"
 import { SALES_STAGES, SALES_STEPS } from "./sales-overview.rules.lifecycle.js"
 
@@ -85,6 +86,7 @@ export const salesOrderSummary = z.object({
     value: money,
     source: z.enum(["invoice", "quotation"]).describe("The live invoice's total, else the quotation's"),
   }),
+  credited: money.describe("The live invoice's approved credit notes: its sale is amount.value less this"),
   stage: z.enum(SALES_STAGES).describe("Where the order is; see sales-overview.rules.lifecycle.ts"),
   steps: z.array(salesStep).describe("The steps this order goes through, in order"),
 })
@@ -96,7 +98,7 @@ const line = z.object({
   productId: z.string(),
   sku: z.string(),
   description: z.string(),
-  quantity: z.number().int(),
+  quantity,
   unitPrice: money,
   discountAmount: money,
   taxAmount: money,
@@ -113,6 +115,18 @@ const invoiceDetail = invoiceRef.extend({
   finalizer: party.nullable(),
   cancelledAt: z.date().nullable(),
   canceller: party.nullable(),
+  creditNotes: z
+    .array(
+      z.object({
+        id: z.number().int(),
+        creditNoteNumber: z.string(),
+        type: creditNoteType,
+        status: creditNoteStatus,
+        grandTotal: money,
+        approvedAt: z.date().nullable(),
+      }),
+    )
+    .describe("Oldest first"),
 })
 
 // One order with everything its documents say.

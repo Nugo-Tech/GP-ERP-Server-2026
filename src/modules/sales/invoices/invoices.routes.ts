@@ -126,6 +126,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
           "User",
           "Product",
           "DeliveryNote",
+          "CreditNote",
           "Approval",
         ],
       },

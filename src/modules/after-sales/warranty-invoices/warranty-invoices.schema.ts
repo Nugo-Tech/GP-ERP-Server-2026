@@ -1,8 +1,9 @@
 import { z } from "zod"
-import { money, dateOnly } from "#http/fields.js"
+import { dateOnly, money, quantityInput } from "#http/fields.js"
 import { pageQuery, pageResult, documentListLimit, onlySearchesAbove100, searchText } from "#http/pagination.js"
 import { documentCustomer, invoiceItem, invoiceSerialPick, invoiceStatus, paymentMethod } from "#modules/sales/invoices/invoices.schema.js"
 import { paymentProblems } from "#modules/sales/invoices/invoices.rules.js"
+import { quotationStatus } from "#modules/sales/quotations/quotations.schema.js"
 import { troubleshootStatus } from "#modules/after-sales/troubleshoots/troubleshoots.schema.js"
 
 const customerId = z.string().regex(/^CUST\d{6,}$/, "Must be a customer id like CUST000001")
@@ -18,8 +19,8 @@ export const warrantyInvoiceIdParams = z.object({ id: intId })
 
 const person = z.object({ id: z.string(), name: z.string() })
 
-// What a list row shows of the claim.
-const claimSummary = z.object({
+// What a list row shows of the claim. Warranty quotations show the same.
+export const claimSummary = z.object({
   id: z.number().int(),
   troubleshootNumber: z.string(),
   status: troubleshootStatus,
@@ -39,6 +40,8 @@ export const warrantyInvoiceSummary = z.object({
   customer: person.extend({ code: z.string() }),
   warrantyClaimId: z.number().int(),
   warrantyClaim: claimSummary,
+  quotationId: z.number().int().nullable().describe("The warranty quotation it was made from; null when made without one"),
+  quotation: z.object({ id: z.number().int(), quotationNumber: z.string(), status: quotationStatus }).nullable(),
   paymentMethod: paymentMethod.nullable(),
   paymentDetails: z.string().nullable(),
   dueDate: dateOnly,
@@ -103,7 +106,7 @@ export const listWarrantyInvoicesQuery = pageQuery
     limit: documentListLimit,
     q: searchText
       .optional()
-      .describe("Every word (3+ characters) must match part of the invoice or draft number, the troubleshoot number, the faulty serial, or the customer's code or name"),
+      .describe("Every word (3+ characters) must match part of the invoice or draft number, the quotation or troubleshoot number, the faulty serial, or the customer's code or name"),
     since: dateOnly.optional().describe("Created on or after this day (UTC), plus every older one not finalized: a list's usual window"),
     status: invoiceStatus.optional(),
   })
@@ -118,7 +121,7 @@ export const lineWarrantyInput = z.object({
 
 export const replacementLineInput = z.object({
   productId: productId.describe("The replacement product"),
-  quantity: z.number().int().min(1).max(100),
+  quantity: quantityInput,
   warranty: lineWarrantyInput,
 })
 
@@ -142,19 +145,29 @@ const warrantyInvoiceFields = z.object({
 export const createWarrantyInvoiceBody = warrantyInvoiceFields
   .extend({
     troubleshootId: intId.describe("An emailed troubleshoot without an invoice that isn't cancelled"),
+    quotationId: intId
+      .optional()
+      .describe(
+        "The claim's quotation (GET /warranty-quotations), confirmed, or 0.00: the customer, fee and VAT are then its own, so they aren't sent, " +
+          "and `lines` are its products and quantities, in its order, each with its warranty",
+      ),
     customerId: warrantyInvoiceFields.shape.customerId.optional(),
     paymentMethod: warrantyInvoiceFields.shape.paymentMethod.default(null),
     paymentDetails: warrantyInvoiceFields.shape.paymentDetails.default(null),
     dueDate: warrantyInvoiceFields.shape.dueDate.optional(),
     notes: warrantyInvoiceFields.shape.notes.default(null),
     fee: warrantyInvoiceFields.shape.fee.optional(),
-    addVat: warrantyInvoiceFields.shape.addVat.default(true),
+    addVat: warrantyInvoiceFields.shape.addVat.optional(),
     faultyUnitReceived: warrantyInvoiceFields.shape.faultyUnitReceived.default(false),
     letterReceived: warrantyInvoiceFields.shape.letterReceived.default(false),
   })
   .superRefine((body, ctx) => {
     for (const [field, message] of Object.entries(paymentProblems("warranty", body.paymentMethod, body.paymentDetails))) {
       ctx.addIssue({ code: "custom", path: [field], message })
+    }
+    if (body.quotationId === undefined) return
+    for (const field of ["customerId", "fee", "addVat"] as const) {
+      if (body[field] !== undefined) ctx.addIssue({ code: "custom", path: [field], message: "Comes from the quotation: leave it out" })
     }
   })
 

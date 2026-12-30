@@ -1,5 +1,6 @@
 import { z } from "zod"
 import { money } from "#http/fields.js"
+import { creditNoteType } from "#modules/sales/credit-notes/credit-notes.schema.js"
 import { invoiceStatus, paymentMethod } from "#modules/sales/invoices/invoices.schema.js"
 
 export const MAX_DAYS = 366
@@ -38,6 +39,21 @@ export const invoiceReportQuery = z.object({
     .describe("Only where the invoice's total is at most this"),
 })
 
+const amounts = { subtotal: money, discount: money, vat: money, total: money }
+
+const creditNoteRow = z.object({
+  id: z.number().int(),
+  creditNoteNumber: z.string(),
+  type: creditNoteType,
+  date: z.date().describe("The day it was approved"),
+  invoiceId: z.number().int(),
+  invoiceNumber: z.string(),
+  customerName: z.string(),
+  salesManagerName: z.string().describe("The invoice's"),
+  branchName: z.string().describe("The invoice's"),
+  grandTotal: money.describe("Taken off the sales"),
+})
+
 const invoiceReportRow = z.object({
   id: z.number().int(),
   invoiceNumber: z.string(),
@@ -54,17 +70,16 @@ const invoiceReportRow = z.object({
 
 export const invoiceReport = z.object({
   rows: z.array(invoiceReportRow),
-  totals: z.object({
-    invoices: z.number().int(),
-    subtotal: money,
-    discount: money,
-    vat: money,
-    total: money,
-  }),
+  totals: z.object({ invoices: z.number().int(), ...amounts }),
   cancelled: z
     .object({ invoices: z.number().int(), total: money })
     .nullable()
     .describe("Invoices finalized in the period and cancelled since: not in rows or totals. Only for status finalized, else null"),
+  creditNotes: z
+    .object({ rows: z.array(creditNoteRow), totals: z.object({ creditNotes: z.number().int(), ...amounts }) })
+    .nullable()
+    .describe("Credit notes approved in the period on the invoices the filters choose, whenever those were finalized. Only for status finalized, else null"),
+  net: z.object(amounts).nullable().describe("Sales: totals − creditNotes.totals. Only for status finalized, else null"),
 })
 
 export type InvoiceReportQuery = z.infer<typeof invoiceReportQuery>

@@ -1,6 +1,7 @@
 import type { Prisma } from "#generated/prisma/client.js"
 import { db } from "#core/db.js"
 import { NotFoundError } from "#http/errors.js"
+import { NO_QUANTITY } from "#money/quantities.js"
 import type { Actor } from "#security/auth.plugin.js"
 import type { StockChange } from "#modules/warehouse/stock/stock.service.js"
 import { lockProducts, receive, takeBackReceived } from "#modules/warehouse/stock/stock.service.js"
@@ -16,14 +17,16 @@ import {
   grnSource,
   lockGoodsReceivedNote,
   refreshLines,
+  reopenAfterEdit,
   saveDeliveryItems,
   type LockedNote,
 } from "./goods-received-notes.service.js"
 
 // Editing one delivery of a GRN that isn't finished (decision 9): its warehouse, date, supplier invoice, remarks and
-// quantities. No approval. A delivery only entered moves no stock, so it changes freely. A delivery already in stock
-// moves the difference, after checking one by one that what comes out is still there: free in that warehouse (not on
-// a transfer), still available (not committed to an invoice or repair), and its serial units still in stock there.
+// quantities. A delivery only entered moves no stock, so it changes freely, but other goods or another warehouse take
+// a submitted or approved GRN back to draft. A delivery already in stock needs no approval: it moves the difference,
+// after checking one by one that what comes out is still there: free in that warehouse (not on a transfer), still
+// available (not committed to an invoice or repair), and its serial units still in stock there.
 
 type Tx = Prisma.TransactionClient
 type Delivery = NonNullable<Awaited<ReturnType<typeof findDelivery>>>
@@ -44,6 +47,8 @@ export async function editDelivery(id: number, deliveryNo: number, body: Deliver
     if (delivery.stockedAt) await moveStockToFollow(tx, note, delivery, body, stockMove, warehouseChanged, actor)
     await replaceDelivery(tx, id, delivery, body, actor)
     await refreshLines(tx, id, body.items, actor)
+    const goodsChanged = warehouseChanged || stockMove.takeBack.length > 0 || stockMove.putIn.length > 0
+    await reopenAfterEdit(tx, note, goodsChanged, actor)
   })
   return getGoodsReceivedNote(id)
 }
@@ -80,19 +85,19 @@ async function assertStockCanFollow(tx: Tx, delivery: Delivery, body: DeliveryBo
     const goneUnit = units.find((unit) => unit.status !== "inStock")
     const quantityAfter = quantityOf(body.items, productId)
 
-    if (free < quantity) {
+    if (free.lt(quantity)) {
       throw new GoodsReceivedNoteStockError(`${product.sku}: only ${free} of the ${quantity} to take back are still in ${warehouse.name}; the rest was sent or is reserved for a transfer`)
     }
     if (warehouseChanged && goneUnit) {
       throw new GoodsReceivedNoteStockError(`${product.sku}: serial ${goneUnit.serialNumber} has been sold or is no longer in stock, so this delivery can't move to another warehouse`)
     }
-    if (!warehouseChanged && product.stockAvailable < quantity) {
+    if (!warehouseChanged && product.stockAvailable.lt(quantity)) {
       throw new GoodsReceivedNoteStockError(`${product.sku}: only ${product.stockAvailable} of the ${quantity} to take back are still available; the rest is committed to invoices or repairs`)
     }
-    if (!warehouseChanged && units.length > quantityAfter) {
+    if (!warehouseChanged && quantityAfter.lt(units.length)) {
       throw new GoodsReceivedNoteStockError(`${product.sku}: ${units.length} serial numbers are recorded on this delivery, so it can't go below ${units.length}`)
     }
-    if (!warehouseChanged && product.trackingType === "serial" && (await unitsWithoutSerialIn(tx, productId, delivery.warehouseId)) < quantity) {
+    if (!warehouseChanged && product.trackingType === "serial" && (await unitsWithoutSerialIn(tx, productId, delivery.warehouseId)).lt(quantity)) {
       throw new GoodsReceivedNoteStockError(`${product.sku}: the units left without a serial number in ${warehouse.name} are fewer than the ${quantity} to take back`)
     }
   }
@@ -101,13 +106,13 @@ async function assertStockCanFollow(tx: Tx, delivery: Delivery, body: DeliveryBo
 /** On hand in the warehouse, less what is reserved for a transfer out of it. */
 async function freeIn(tx: Tx, productId: string, warehouseId: number) {
   const level = await tx.stockLevel.findUnique({ where: { productId_warehouseId: { productId, warehouseId } } })
-  return (level?.onHand ?? 0) - (level?.reserved ?? 0)
+  return level ? level.onHand.sub(level.reserved) : NO_QUANTITY
 }
 
 /** Free units in the warehouse that have no serial number. */
 async function unitsWithoutSerialIn(tx: Tx, productId: string, warehouseId: number) {
   const unitsInStock = await tx.serialItem.count({ where: { productId, warehouseId, status: "inStock", isDeleted: false } })
-  return (await freeIn(tx, productId, warehouseId)) - unitsInStock
+  return (await freeIn(tx, productId, warehouseId)).sub(unitsInStock)
 }
 
 async function moveStockToFollow(
@@ -148,9 +153,9 @@ async function replaceDelivery(tx: Tx, goodsReceivedNoteId: number, delivery: De
 }
 
 function receivedItems(body: DeliveryBody): StockChange[] {
-  return body.items.filter((item) => item.quantity > 0).map(({ productId, quantity }) => ({ productId, quantity }))
+  return body.items.filter((item) => item.quantity.gt(0)).map(({ productId, quantity }) => ({ productId, quantity }))
 }
 
 function quantityOf(items: DeliveryBody["items"], productId: string) {
-  return items.find((item) => item.productId === productId)?.quantity ?? 0
+  return items.find((item) => item.productId === productId)?.quantity ?? NO_QUANTITY
 }

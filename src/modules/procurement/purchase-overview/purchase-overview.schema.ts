@@ -1,5 +1,5 @@
 import { z } from "zod"
-import { money, dateOnly } from "#http/fields.js"
+import { dateOnly, money, quantity } from "#http/fields.js"
 import { pageQuery, pageResult } from "#http/pagination.js"
 import { internalRequisitionStatus } from "#modules/procurement/internal-requisitions/internal-requisitions.schema.js"
 import { purchaseOrderStatus } from "#modules/procurement/purchase-orders/purchase-orders.schema.js"
@@ -76,9 +76,9 @@ export const procurementOrderSummary = z.object({
   goodsReceivedNote: goodsReceivedNoteRef.nullable(),
   supplierInvoiceNumbers: z.array(z.string()).describe("From the deliveries, in the order they arrived"),
   quantities: z.object({
-    ordered: z.number().int(),
-    received: z.number().int(),
-    outstanding: z.number().int(),
+    ordered: quantity,
+    received: quantity,
+    outstanding: quantity,
   }),
   lastReceivedDate: dateOnly.nullable(),
   stage: z.enum(PROCUREMENT_STAGES).describe("Where the order is; see purchase-overview.rules.lifecycle.ts"),
@@ -88,7 +88,7 @@ export const procurementOrderSummary = z.object({
 export const procurementOrderPage = pageResult(procurementOrderSummary)
 
 const approval = z.object({
-  document: z.enum(["requisition", "purchaseOrder"]),
+  document: z.enum(["requisition", "purchaseOrder", "goodsReceivedNote"]),
   decision: z.enum(["approved", "rejected", "requested", "withdrawn"]).describe("only approved and rejected here; the others are an invoice's cancel request"),
   isAutomatic: z.boolean().describe("Approved on save, because approval was off"),
   reason: z.string().nullable(),
@@ -111,9 +111,9 @@ const line = z.object({
   productId: z.string(),
   sku: z.string(),
   title: z.string(),
-  orderedQuantity: z.number().int(),
-  receivedQuantity: z.number().int(),
-  outstandingQuantity: z.number().int(),
+  orderedQuantity: quantity,
+  receivedQuantity: quantity,
+  outstandingQuantity: quantity,
   unitPrice: money.nullable().describe("Purchase order lines only"),
   lineTotal: money.nullable().describe("Purchase order lines only"),
 })
@@ -137,7 +137,7 @@ export const procurementOrder = procurementOrderSummary.extend({
       cancelledAt: z.date().nullable(),
     })
     .nullable(),
-  approvals: z.array(approval).describe("Every approve and reject decision on the requisition and its purchase order, oldest first"),
+  approvals: z.array(approval).describe("Every approve and reject decision on the requisition, its purchase order and its GRN, oldest first"),
   deliveries: z.array(delivery),
   lines: z.array(line).describe("The order lines: the purchase order's (the requisition's until it has one, and for an international one)"),
   linesFrom: z.enum(["purchaseOrder", "requisition"]),

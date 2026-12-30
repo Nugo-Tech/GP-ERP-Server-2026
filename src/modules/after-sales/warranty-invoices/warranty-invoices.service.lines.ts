@@ -2,10 +2,18 @@ import { Prisma, type TrackingType } from "#generated/prisma/client.js"
 import { BadRequestError } from "#http/errors.js"
 import { lineAmounts } from "#money/lineAmounts.js"
 import { InsufficientStockError } from "#modules/sales/invoices/invoices.errors.js"
+import { assertQuantityFits } from "#money/quantities.js"
 import { quantitiesByProduct, stockShortages } from "#modules/sales/invoices/invoices.rules.js"
 import { faultyWarrantyEnd, type Claim, type Tx } from "./warranty-invoices.service.claims.js"
 import { lineWarranty, warrantyInvoiceTotals } from "./warranty-invoices.rules.js"
 import type { ReplacementLineInput } from "./warranty-invoices.schema.js"
+
+/** A replacement line without its warranty, as a warranty invoice and a warranty quotation both have it: 0.00, no discount. */
+export function replacementLine(product: { id: string; sku: string; title: string; cost: Prisma.Decimal; soldInFractions: boolean }, lineNo: number, quantity: Prisma.Decimal, taxRate: Prisma.Decimal) {
+  assertQuantityFits(product, quantity)
+  const linePricing = { quantity, unitPrice: new Prisma.Decimal(0), discountType: "none" as const, discountValue: new Prisma.Decimal(0), taxRate }
+  return { lineNo, productId: product.id, description: product.title, unitCost: product.cost, ...linePricing, ...lineAmounts(linePricing) }
+}
 
 /**
  * One line per replacement product: 0.00, no discount, the product's title, cost and tracking type (kept for a product
@@ -23,7 +31,7 @@ export async function buildLines(
 ) {
   const products = await tx.product.findMany({
     where: { id: { in: [...new Set(lines.map((line) => line.productId))] } },
-    select: { id: true, sku: true, title: true, cost: true, warrantyMonths: true, trackingType: true, stockAvailable: true, isDeleted: true },
+    select: { id: true, sku: true, title: true, cost: true, warrantyMonths: true, trackingType: true, soldInFractions: true, stockAvailable: true, isDeleted: true },
   })
   const byId = new Map(products.map((product) => [product.id, product]))
   const trackingTypeOf = (productId: string) => trackingTypesBefore.get(productId) ?? byId.get(productId)?.trackingType
@@ -41,17 +49,7 @@ export async function buildLines(
     if (!product || product.isDeleted) throw new BadRequestError(`Line ${lineNo}: product ${line.productId} doesn't exist or is deleted`)
     const warranty = lineWarranty(line.warranty, { productMonths: product.warrantyMonths, faultyEndsAt, day })
     if ("problem" in warranty) throw new BadRequestError(`Line ${lineNo} (${product.sku}): ${warranty.problem}`, { fields: { lines: warranty.problem } })
-    const linePricing = { quantity: line.quantity, unitPrice: new Prisma.Decimal(0), discountType: "none" as const, discountValue: new Prisma.Decimal(0), taxRate }
-    return {
-      lineNo,
-      productId: product.id,
-      description: product.title,
-      unitCost: product.cost,
-      trackingType: trackingTypeOf(product.id)!,
-      ...warranty,
-      ...linePricing,
-      ...lineAmounts(linePricing),
-    }
+    return { ...replacementLine(product, lineNo, line.quantity, taxRate), trackingType: trackingTypeOf(product.id)!, ...warranty }
   })
 }
 

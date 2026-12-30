@@ -1,7 +1,8 @@
-import type { Prisma } from "#generated/prisma/client.js"
+import { Prisma } from "#generated/prisma/client.js"
 import { db } from "#core/db.js"
 import { NotFoundError } from "#http/errors.js"
 import { paginate } from "#http/pagination.js"
+import { NO_QUANTITY, sumQuantities } from "#money/quantities.js"
 import type { ApprovalScreen } from "#modules/admin/approvals/approvals.rules.js"
 import { getSettings } from "#modules/admin/settings/settings.service.js"
 import { parseOrderSearch } from "#modules/sales/sales-overview/sales-overview.rules.search.js"
@@ -84,10 +85,10 @@ const approvalSelect = {
 type ApprovalRow = Prisma.ApprovalGetPayload<{ select: typeof approvalSelect }>
 
 /**
- * The approve and reject decisions of the orders' requisitions and purchase orders, in one query for the whole page
+ * The approve and reject decisions of the orders' requisitions, purchase orders and GRNs, in one query for the whole page
  * (Approval has no foreign key to its document, so Prisma can't include it). Returns a lookup, oldest decision first.
  */
-async function approvalsOf(orders: { id: number; purchaseOrder: { id: number } | null }[]) {
+async function approvalsOf(orders: { id: number; purchaseOrder: { id: number } | null; goodsReceivedNotes: { id: number }[] }[]) {
   const rows: ApprovalRow[] = await db.approval.findMany({
     where: {
       isDeleted: false,
@@ -96,6 +97,10 @@ async function approvalsOf(orders: { id: number; purchaseOrder: { id: number } |
         {
           screen: "PURCHASE_ORDERS" satisfies ApprovalScreen,
           documentId: { in: orders.flatMap((order) => (order.purchaseOrder ? [order.purchaseOrder.id] : [])) },
+        },
+        {
+          screen: "GOODS_RECEIVED_NOTES" satisfies ApprovalScreen,
+          documentId: { in: orders.flatMap((order) => order.goodsReceivedNotes.map((note) => note.id)) },
         },
       ],
     },
@@ -114,7 +119,6 @@ type Approvals = Awaited<ReturnType<typeof approvalsOf>>
 
 const latestApproval = (decisions: ApprovalRow[]): Approved | null => decisions.findLast((d) => d.decision === "approved") ?? null
 
-const sum = (values: number[]) => values.reduce((total, value) => total + value, 0)
 
 /**
  * The order's documents: its purchase order (unless deleted), its GRN, and the lines goods are received against: the
@@ -134,18 +138,18 @@ function documentsOf<I, P extends { isDeleted: boolean; items: unknown[] }, G>(o
 }
 
 function quantitiesOf({ goodsReceivedNote, orderLines }: {
-  goodsReceivedNote: { items: { orderedQuantity: number; receivedQuantity: number }[] } | null
-  orderLines: { quantity: number }[]
+  goodsReceivedNote: { items: { orderedQuantity: Prisma.Decimal; receivedQuantity: Prisma.Decimal }[] } | null
+  orderLines: { quantity: Prisma.Decimal }[]
 }) {
   // A GRN holds every order line with what has arrived; before it, nothing has.
   const counted = goodsReceivedNote
     ? goodsReceivedNote.items.map((item) => ({ ordered: item.orderedQuantity, received: item.receivedQuantity }))
-    : orderLines.map((line) => ({ ordered: line.quantity, received: 0 }))
+    : orderLines.map((line) => ({ ordered: line.quantity, received: NO_QUANTITY }))
   return {
-    ordered: sum(counted.map((c) => c.ordered)),
-    received: sum(counted.map((c) => c.received)),
+    ordered: sumQuantities(counted.map((c) => c.ordered)),
+    received: sumQuantities(counted.map((c) => c.received)),
     // Per line, so a line received over its order (old imported data) doesn't hide another's shortfall.
-    outstanding: sum(counted.map((c) => Math.max(0, c.ordered - c.received))),
+    outstanding: sumQuantities(counted.map((c) => Prisma.Decimal.max(0, c.ordered.sub(c.received)))),
   }
 }
 
@@ -158,7 +162,10 @@ function toSummary(order: SummaryRow, approvals: Approvals) {
     ...order,
     approved: latestApproval(approvals("INTERNAL_REQUISITIONS", order.id)),
     purchaseOrder: purchaseOrder && { ...purchaseOrder, approved: latestApproval(approvals("PURCHASE_ORDERS", purchaseOrder.id)) },
-    goodsReceivedNote,
+    goodsReceivedNote: goodsReceivedNote && {
+      ...goodsReceivedNote,
+      approved: latestApproval(approvals("GOODS_RECEIVED_NOTES", goodsReceivedNote.id)),
+    },
   }
   const stage = procurementStage(lifecycle)
   const receivedDates = deliveries.map((d) => d.receivedDate.getTime())
@@ -193,10 +200,11 @@ function toDetail(order: DetailRow, approvals: Approvals) {
     approvals: [
       ...approvals("INTERNAL_REQUISITIONS", order.id).map((a) => ({ ...a, document: "requisition" as const })),
       ...(purchaseOrder ? approvals("PURCHASE_ORDERS", purchaseOrder.id) : []).map((a) => ({ ...a, document: "purchaseOrder" as const })),
+      ...(goodsReceivedNote ? approvals("GOODS_RECEIVED_NOTES", goodsReceivedNote.id) : []).map((a) => ({ ...a, document: "goodsReceivedNote" as const })),
     ].sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime()),
     deliveries: goodsReceivedNote?.deliveries ?? [],
     lines: orderLines.map((line) => {
-      const receivedQuantity = received.get(line.productId) ?? 0
+      const receivedQuantity = received.get(line.productId) ?? NO_QUANTITY
       const poLine = linesFrom === "purchaseOrder" ? priced.get(line.productId) : undefined
       return {
         lineNo: line.lineNo,
@@ -205,7 +213,7 @@ function toDetail(order: DetailRow, approvals: Approvals) {
         title: line.product.title,
         orderedQuantity: line.quantity,
         receivedQuantity,
-        outstandingQuantity: Math.max(0, line.quantity - receivedQuantity),
+        outstandingQuantity: Prisma.Decimal.max(0, line.quantity.sub(receivedQuantity)),
         unitPrice: poLine?.unitPrice ?? null,
         lineTotal: poLine?.lineTotal ?? null,
       }

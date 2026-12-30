@@ -2,6 +2,12 @@
 // Reads a mongodump folder of the old ERP and writes the migration's records (Markdown). Uses no database.
 // `npm run old-erp -- import-users <backup dir> [--database <name>] [--apply]`
 // Shows what step 1 would add to the database of DATABASE_URL. Only --apply, with that database's name, adds it.
+// `npm run old-erp -- contentful <out dir>`
+// Saves Contentful's live product entries to a file, for the import. Only reads Contentful.
+// `npm run old-erp -- import <backup dir> --contentful <file> [--contentful <older file>] [--database <name>] [--apply] [--from <step>]`
+// Works the whole import out and writes its records. Only --apply, with the database's name, fills that empty database.
+// `npm run old-erp -- check <backup dir> --contentful <file> [--contentful <older file>] --database <name>`
+// Compares a finished import with the backup again, every step. Only reads the database.
 // On a server: `node dist/src/modules/old-erp-migration/old-erp.cli.js …`.
 import { mkdirSync, statSync, writeFileSync } from "node:fs"
 import path from "node:path"
@@ -21,13 +27,18 @@ const { values, positionals } = parseArgs({
     out: { type: "string", default: "src/modules/old-erp-migration/records" },
     apply: { type: "boolean", default: false },
     database: { type: "string" },
+    from: { type: "string" },
+    contentful: { type: "string", multiple: true, default: [] },
   },
 })
 const [name, dir] = positionals
 const steps = name === "all" ? Object.values(STEPS) : name === "inventory" || name === "users" ? [STEPS[name]] : []
-if ((steps.length === 0 && name !== "import-users") || !dir) {
+if ((steps.length === 0 && !["import-users", "import", "check", "contentful"].includes(name ?? "")) || !dir) {
   console.error("Usage: npm run old-erp -- <inventory | users | all> <backup dir> [--out <dir>]")
   console.error("       npm run old-erp -- import-users <backup dir> [--database <name>] [--apply]")
+  console.error("       npm run old-erp -- contentful <out dir>")
+  console.error("       npm run old-erp -- import <backup dir> --contentful <file> [--database <name>] [--apply] [--from <step>]")
+  console.error("       npm run old-erp -- check <backup dir> --contentful <file> [--contentful <older file>] --database <name>")
   process.exit(1)
 }
 
@@ -35,6 +46,15 @@ if (name === "import-users") {
   // Loaded only here: the records need neither a database nor its settings.
   const { importUsers } = await import("./old-erp.users.import.js")
   await importUsers(dir, values)
+} else if (name === "import") {
+  const { importAll } = await import("./old-erp.import.js")
+  await importAll(dir, values)
+} else if (name === "check") {
+  const { checkImport } = await import("./old-erp.check.js")
+  await checkImport(dir, values)
+} else if (name === "contentful") {
+  const { saveContentful } = await import("./old-erp.contentful.js")
+  await saveContentful(dir)
 } else {
   const backupDate = statSync(path.join(dir, "users.bson")).mtime
   // A folder per backup: records of an earlier backup stay as they were.

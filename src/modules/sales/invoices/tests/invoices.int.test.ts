@@ -502,7 +502,7 @@ describe("item preparer and cancelling with approval", () => {
 
     const res = await post(user, `/${invoiceId}/cancel/approve`)
     expect(res.json()).toMatchObject({ status: "cancelledAfterFinalized", cancelReason: "Price was wrong", cancelRequestedBy: requester.id, canceller: { id: user.id } })
-    expect(await stock()).toEqual({ ...committed, stockAvailable: committed.stockAvailable + 1, stockCommitted: committed.stockCommitted - 1 })
+    expect(await stock()).toEqual({ ...committed, stockAvailable: committed.stockAvailable.add(1), stockCommitted: committed.stockCommitted.sub(1) })
     expect(await checkStock([productId])).toEqual([])
     expect(await decisions(invoiceId)).toEqual([
       { decision: "requested", isAutomatic: false, reason: "Price was wrong" },
@@ -625,7 +625,7 @@ describe("serial numbers on invoices", () => {
     expect(res.json().serialPicks.map((pick: { serialItem: { serialNumber: string } }) => pick.serialItem.serialNumber)).toEqual([serial(1), serial(3)])
     const units = await db.serialItem.findMany({ where: { productId: serialProductId }, orderBy: { serialNumber: "asc" } })
     expect(units.map((unit) => [unit.status, unit.invoiceId, unit.warehouseId])).toEqual([["sold", id, mainId], ["inStock", null, mainId], ["sold", id, mainId]])
-    expect((await db.product.findUniqueOrThrow({ where: { id: serialProductId } })).stockAvailable).toBe(1)
+    expect((await db.product.findUniqueOrThrow({ where: { id: serialProductId } })).stockAvailable).toEqual(1)
     expect(await checkStock([serialProductId])).toEqual([])
   })
 
@@ -634,7 +634,7 @@ describe("serial numbers on invoices", () => {
     const res = await post(user, `/${id}/cancel`, { reason: "Test" })
     expect(res.json().serialPicks).toEqual([])
     expect(await db.serialItem.count({ where: { productId: serialProductId, status: "inStock", warehouseId: mainId } })).toBe(3)
-    expect((await db.product.findUniqueOrThrow({ where: { id: serialProductId } })).stockAvailable).toBe(3)
+    expect((await db.product.findUniqueOrThrow({ where: { id: serialProductId } })).stockAvailable).toEqual(3)
     expect(await checkStock([serialProductId])).toEqual([])
   })
 })
@@ -687,7 +687,7 @@ describe("new serial numbers scanned on an invoice", () => {
     const unit = await db.serialItem.findFirstOrThrow({ where: { serialNumber: newSerial(1) }, include: { movements: true } })
     expect(unit).toMatchObject({ status: "inStock", warehouseId: mainId, movements: [{ toStatus: "inStock", remarks: expect.stringMatching(/^New serial scanned on /) }] })
     // Stock doesn't change: the new serial is one of the units already counted.
-    expect((await db.product.findUniqueOrThrow({ where: { id: product } })).stockAvailable).toBe(3)
+    expect((await db.product.findUniqueOrThrow({ where: { id: product } })).stockAvailable).toEqual(3)
 
     expect((await post(user, `/${invoiceId}/serials/scan`, { code: `TEST-KNOWN-${stamp}`, warehouseId: mainId })).json().isNew).toBe(false)
     expect((await finalize(invoiceId)).statusCode).toBe(200)
@@ -710,7 +710,7 @@ describe("new serial numbers scanned on an invoice", () => {
     expect(res.statusCode).toBe(200)
     expect(res.json().items[0].trackingType).toBe("quantity")
     expect(await db.serialItem.findFirstOrThrow({ where: { serialNumber: newSerial(9) } })).toMatchObject({ status: "sold", invoiceId })
-    expect((await db.product.findUniqueOrThrow({ where: { id: product } })).stockAvailable).toBe(0)
+    expect((await db.product.findUniqueOrThrow({ where: { id: product } })).stockAvailable).toEqual(0)
     expect(await checkStock([product])).toEqual([])
   })
 
@@ -722,7 +722,7 @@ describe("new serial numbers scanned on an invoice", () => {
     const refused = await finalize(invoiceId)
     expect(refused.statusCode).toBe(409)
     expect(refused.json().error).toMatchObject({ code: "SERIALS_NEEDED", details: { short: 1 } })
-    expect((await db.product.findUniqueOrThrow({ where: { id: product } })).stockCommitted).toBe(0)
+    expect((await db.product.findUniqueOrThrow({ where: { id: product } })).stockCommitted).toEqual(0)
 
     expect((await post(user, `/${invoiceId}/serials/scan`, { code: newSerial(20), warehouseId: mainId })).statusCode).toBe(200)
     expect((await finalize(invoiceId)).statusCode).toBe(200)

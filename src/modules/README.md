@@ -8,7 +8,7 @@ frontend's sidebar sections, so a screen in `../GP-ERP-Client/src/pages` is easy
 | Area | Modules | What it is about | README |
 |---|---|---|---|
 | `master-data/` | customers, suppliers, products, categories, accessories, product-sync | the records every document picks from | [master-data](master-data/README.md) |
-| `sales/` | quotations, invoices, delivery-notes, sales-overview | selling: quote, invoice, deliver | [sales](sales/README.md) |
+| `sales/` | quotations, invoices, delivery-notes, credit-notes, sales-overview | selling: quote, invoice, deliver, credit | [sales](sales/README.md) |
 | `procurement/` | internal-requisitions, purchase-orders, goods-received-notes, purchase-overview | buying: request, order, receive | [procurement](procurement/README.md) |
 | `warehouse/` | stock, stock-transfers, serial-items, warehouses | where goods are and how many | [warehouse](warehouse/README.md) |
 | `after-sales/` | repair-received-notes, repairs, repair-invoices, troubleshoots, warranty-invoices | repairs and warranty replacements | [after-sales](after-sales/README.md) |
@@ -90,12 +90,14 @@ The ones taking a `tx` run inside the caller's transaction.
 | `nextDocumentNumber(tx, type, branchId, { draft })` | `system/numbers` | every document |
 | `readRequestKey()`, `documentMadeWith(tx, table, key)`: every document create takes `Idempotency-Key`, so a repeated create returns the first document | `platform/http/requestKey.ts` | every document create |
 | `referenceNumbers()`, `assertReferencesFit()`: the old invoice and unit an after-sales document is about | `sales/quotations` (`quotations.service.references.ts`) | repair-received-notes, troubleshoots |
-| `documentAmounts`, `lineAmounts()`, `roundMoney()`: line and document amounts | `platform/money` | quotations, invoices, purchase-orders, repair-invoices, warranty-invoices |
+| `documentAmounts`, `lineAmounts()`, `roundMoney()`: line and document amounts | `platform/money` | quotations, invoices, purchase-orders, repair-invoices, warranty-invoices, repair-quotations, warranty-quotations |
+| `priceParts()`, `buildLines()`, `repairInvoiceTotals()`: a repair's price; `replacementLine()`, `feePricing()`: a warranty claim's | `after-sales/repair-invoices`, `after-sales/warranty-invoices` | repair-quotations, warranty-quotations |
+| `assertNoOpenQuotation()`, `quotationToInvoice()`, `markInvoiced()`: a job's or claim's quotation and the invoice made from it | `after-sales/repair-quotations` (`repair-quotations.service.invoice.ts`) | repair-invoices, warranty-invoices, warranty-quotations, repair-received-notes, troubleshoots |
 | `revenue(filter, client?)`, `checkInvoiceAmounts()` | `reports/revenue` | reports (no routes yet) |
 | `listProductAccessories()`, `setProductAccessories()` | `master-data/accessories` | products (`/products/:id/accessories`) |
 | `createDraftGoodsReceivedNote(tx, …)` | `procurement/goods-received-notes` | internal-requisitions, purchase-orders (their create-GRN step) |
 | `dropdownUsers()`, `isDropdownUser()` | `admin/dropdowns` | quotations, invoices, delivery-notes, after-sales |
-| `isApprovalRequired()`, `listApprovals()`, `recordApproval()` | `admin/approvals` | internal-requisitions, purchase-orders, stock-transfers |
+| `isApprovalRequired()`, `listApprovals()`, `recordApproval()` | `admin/approvals` | internal-requisitions, purchase-orders, goods-received-notes, stock-transfers |
 | `getSettings()`, `today()` | `admin/settings` | most document modules, the overviews, numbers, revenue |
 
 **Lock order.** Rows are locked in one order so two transactions can't deadlock: the document (invoice, GRN, internal

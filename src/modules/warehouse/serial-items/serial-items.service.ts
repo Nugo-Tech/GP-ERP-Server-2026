@@ -163,9 +163,9 @@ export async function updateSerialItem(id: number, data: UpdateSerialItemBody, a
  */
 export async function stockCheck(productId?: string) {
   const which = productId === undefined ? Prisma.sql`p."trackingType" = 'serial'` : Prisma.sql`p.id = ${productId}`
-  const rows = await db.$queryRaw<{ productId: string; sku: string; title: string; stock: number; committed: number; unitsInStock: number }[]>`
+  const rows = await db.$queryRaw<{ productId: string; sku: string; title: string; stock: Prisma.Decimal; committed: Prisma.Decimal; unitsInStock: number }[]>`
     SELECT p.id AS "productId", p.sku, p.title,
-      (COALESCE(levels."onHand", 0) + p."stockInTransit")::int AS stock,
+      COALESCE(levels."onHand", 0) + p."stockInTransit" AS stock,
       p."stockCommitted" AS committed,
       COALESCE(units.count, 0)::int AS "unitsInStock"
     FROM "Product" p
@@ -178,7 +178,7 @@ export async function stockCheck(productId?: string) {
     ) units ON units."productId" = p.id
     WHERE NOT p."isDeleted" AND ${which}`
   return rows
-    .map((row) => ({ ...row, withoutSerial: row.stock - row.committed - row.unitsInStock }))
-    .filter((row) => productId !== undefined || row.withoutSerial !== 0)
-    .toSorted((a, b) => Math.abs(b.withoutSerial) - Math.abs(a.withoutSerial))
+    .map((row) => ({ ...row, withoutSerial: row.stock.sub(row.committed).sub(row.unitsInStock) }))
+    .filter((row) => productId !== undefined || !row.withoutSerial.isZero())
+    .toSorted((a, b) => b.withoutSerial.abs().comparedTo(a.withoutSerial.abs()))
 }

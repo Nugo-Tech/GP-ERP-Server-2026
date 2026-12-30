@@ -6,10 +6,17 @@
 | `invoice-report/` | `/invoice-report`, `/invoice-report/excel` | `pages/Reports/InvoiceReport/` | invoices of every kind (sales, service, warranty) finalized in a period (by finalized date; ones cancelled since counted apart); the reference report |
 | `item-report/` | `/item-report`, `/item-report/excel` | `pages/Reports/ItemReport/` | one row per line of the same invoices (cost only in the Excel) |
 | `quotation-report/` | `/quotation-report`, `/quotation-report/excel` | `pages/Reports/QuotationReport/` | quotations dated in a period, in every status or one (counts per status) |
-| `sales-summary/` | `/sales-summary` | `pages/Reports/SalesSummary/` | net sales without VAT of a month and the 5 before, by month, day, category and top customer (a cancel after finalize is a minus in its cancel month) |
+| `sales-summary/` | `/sales-summary` | `pages/Reports/SalesSummary/` | net sales without VAT of a month and the 5 before, by month, day, category and top customer (a cancel after finalize, or a credit note, is a minus in its own month) |
 
 New reports and summaries go here, one small module per report (`<name>-report/`: routes, schema, service, tests).
 How they are built, simply: `docs/plans/reports.md`.
+
+**Only invoices are income.** A quotation counts nowhere, not even one marked payment or credit confirmed: its money counts
+when its invoice is finalized (owner, 2026-12-29).
+
+**Sales are invoices less credit notes.** Every report here takes the credit notes approved in its period off, under their
+invoice's branch, kind, customer and sales person (`docs/decisions/credit-notes.md` rule 9). The invoice and item reports
+list them and give `totals`, `creditNotes.totals` and `net`.
 
 ## revenue
 
@@ -19,6 +26,9 @@ How they are built, simply: `docs/plans/reports.md`.
   repair charges; warranty invoices = warranty fees.
 - An invoice counts in the month it was finalized. One cancelled later counts again as a minus in the month it was
   cancelled, so a month's figures never change once it is over.
+- An approved credit note counts as a minus in the month it was approved (`credited`); `net` = `invoiced` − `cancelled` −
+  `credited`.
+- `checkCreditNoteAmounts()` lists credit notes whose stored amounts don't add up or that credit more than was charged.
 - `checkInvoiceAmounts()` lists invoices whose stored amounts don't add up; `tests/revenue.int.test.ts` cross-checks both.
 
 `revenue()` is a reference, not a rule (it was built without the owner's agreement): a report may use its own query,

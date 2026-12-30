@@ -2,9 +2,10 @@ import type { Prisma } from "#generated/prisma/client.js"
 import { db } from "#core/db.js"
 import { BadRequestError, NotFoundError } from "#http/errors.js"
 import { paginate, searchWords } from "#http/pagination.js"
+import { NO_QUANTITY } from "#money/quantities.js"
 import type { Actor } from "#security/auth.plugin.js"
 import { dropdownUsers, isDropdownUser } from "#modules/admin/dropdowns/dropdowns.service.js"
-import { quantitiesByProduct } from "#modules/sales/invoices/invoices.rules.js"
+import { quantitiesByProduct, shownPicks } from "#modules/sales/invoices/invoices.rules.js"
 import { isDraftNumber, nextDocumentNumber } from "#modules/system/numbers/numbers.service.js"
 import { unitsLeftTheCompany } from "#modules/warehouse/serial-items/serial-items.service.units.js"
 import { NotEnoughStockError } from "#modules/warehouse/stock/stock.errors.js"
@@ -86,7 +87,7 @@ const detailInclude = {
         },
       },
       serialPicks: {
-        where: { releasedAt: null, isDeleted: false },
+        where: shownPicks,
         orderBy: { id: "asc" },
         select: {
           productId: true,
@@ -299,8 +300,8 @@ async function assertHoldsGoods(tx: Prisma.TransactionClient, invoiceId: number,
   const shortfalls = goods.flatMap(({ productId, quantity }) => {
     const product = products.find((row) => row.id === productId)!
     const level = product.stockLevels[0]
-    const free = (level?.onHand ?? 0) - (level?.reserved ?? 0)
-    return free >= quantity ? [] : [{ productId, sku: product.sku, figure: `free in ${warehouse.name} (on hand − reserved)`, has: free, needed: quantity }]
+    const free = level ? level.onHand.sub(level.reserved) : NO_QUANTITY
+    return free.gte(quantity) ? [] : [{ productId, sku: product.sku, figure: `free in ${warehouse.name} (on hand − reserved)`, has: free.toNumber(), needed: quantity.toNumber() }]
   })
   if (shortfalls.length > 0) throw new NotEnoughStockError(shortfalls)
   return goods

@@ -2,6 +2,7 @@
 // read it with `dropdownUsers("<CODE>")` in the feature that shows it. No migration: the row is written on first save.
 export const USER_DROPDOWNS = {
   SALES_MANAGER: "Sales manager on quotations",
+  SALES_PERSON: "Sales person on customers",
   ITEM_VERIFIER: "Item verifier on delivery notes",
   ITEM_ISSUER: "Item issuer on delivery notes",
   ITEM_PREPARER: "Item preparer on invoices",

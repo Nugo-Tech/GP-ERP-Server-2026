@@ -1,5 +1,6 @@
 import { z } from "zod"
-import { money } from "#http/fields.js"
+import { money, quantity } from "#http/fields.js"
+import { creditNoteType } from "#modules/sales/credit-notes/credit-notes.schema.js"
 import { paymentMethod } from "#modules/sales/invoices/invoices.schema.js"
 
 export const MAX_DAYS = 366
@@ -44,21 +45,34 @@ const itemReportRow = z.object({
   customerName: z.string(),
   sku: z.string(),
   productName: z.string(),
-  quantity: z.number().int(),
+  quantity,
   unitPrice: money,
   lineTotal: money,
 })
 
+const creditedLine = z.object({
+  id: z.number().int(),
+  creditNoteId: z.number().int(),
+  creditNoteNumber: z.string(),
+  type: creditNoteType,
+  date: z.date().describe("The day the credit note was approved"),
+  invoiceNumber: z.string(),
+  customerName: z.string(),
+  sku: z.string(),
+  productName: z.string(),
+  quantity: quantity.describe("Units that came back; 0 on an amount only"),
+  lineTotal: money.describe("Taken off the sales"),
+})
+
+const sums = { quantity, subtotal: money, discount: money, vat: money, total: money }
+
 export const itemReport = z.object({
   rows: z.array(itemReportRow),
-  totals: z.object({
-    lines: z.number().int(),
-    quantity: z.number().int(),
-    subtotal: money,
-    discount: money,
-    vat: money,
-    total: money,
-  }),
+  totals: z.object({ lines: z.number().int(), ...sums }),
+  creditNotes: z
+    .object({ rows: z.array(creditedLine), totals: z.object({ lines: z.number().int(), ...sums }) })
+    .describe("Credit note lines approved in the period, chosen by the same filters"),
+  net: z.object(sums).describe("Sales: totals − creditNotes.totals"),
 })
 
 export type ItemReportQuery = z.infer<typeof itemReportQuery>

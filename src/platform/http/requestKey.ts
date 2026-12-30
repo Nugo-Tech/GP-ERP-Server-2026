@@ -10,6 +10,7 @@ import { BadRequestError } from "./errors.js"
 export type KeyedTable =
   | "Quotation"
   | "Invoice"
+  | "CreditNote"
   | "InternalRequisition"
   | "PurchaseOrder"
   | "GoodsReceivedNote"

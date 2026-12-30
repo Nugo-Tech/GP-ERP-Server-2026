@@ -1,6 +1,7 @@
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod"
 import { readRequestKey } from "#http/requestKey.js"
 import { actorOf } from "#security/auth.plugin.js"
+import { rejectBody } from "#modules/admin/approvals/approvals.schema.js"
 import {
   addSerialsBody,
   deliveryBody,
@@ -27,6 +28,7 @@ import {
   listGoodsReceivedNotesByIds,
   markPartiallyCompleted,
 } from "./goods-received-notes.service.js"
+import { approveGoodsReceivedNote, rejectGoodsReceivedNote, submitGoodsReceivedNote } from "./goods-received-notes.service.approval.js"
 import { editDelivery } from "./goods-received-notes.service.edit.js"
 
 const detailTables = [
@@ -40,10 +42,12 @@ const detailTables = [
   "Supplier",
   "Product",
   "User",
+  "Approval",
+  "ApprovalRule",
 ]
 
-// No approval (docs/decisions/document-lifecycles.md, decision 7). A GRN is created as a draft by its PO's or international
-// IR's own action (POST /purchase-orders/:id/goods-received-note, POST /internal-requisitions/:id/goods-received-note).
+// Approved once, before its first goods go into stock (docs/decisions/document-lifecycles.md, decision 7). A GRN is
+// created as a draft by its PO's or international IR's own action (POST /purchase-orders/:id/goods-received-note, POST /internal-requisitions/:id/goods-received-note).
 const routes: FastifyPluginAsyncZod = async (app) => {
   app.get(
     "/",
@@ -107,8 +111,9 @@ const routes: FastifyPluginAsyncZod = async (app) => {
     {
       schema: {
         description:
-          "Draft or partially completed: enters a delivery; nothing goes into stock until the GRN is marked partially " +
-          "completed or completed. Any quantity; a line over its ordered quantity needs `excessReason` (409 GOODS_RECEIVED_NOTE_QUANTITY)",
+          "Any GRN not completed or cancelled: enters a delivery; nothing goes into stock until the GRN is marked partially " +
+          "completed or completed. A pending, approved or rejected GRN becomes a draft again. " +
+          "Any quantity; a line over its ordered quantity needs `excessReason` (409 GOODS_RECEIVED_NOTE_QUANTITY)",
         params: goodsReceivedNoteIdParams,
         body: deliveryBody,
         response: { 200: goodsReceivedNote },
@@ -123,9 +128,10 @@ const routes: FastifyPluginAsyncZod = async (app) => {
     {
       schema: {
         description:
-          "Draft or partially completed: replaces a delivery's warehouse, date, supplier invoice, remarks and lines. One " +
+          "Any GRN not completed or cancelled: replaces a delivery's warehouse, date, supplier invoice, remarks and lines. One " +
           "already in stock moves the difference, refused (409 GOODS_RECEIVED_NOTE_STOCK) when what comes out is no longer " +
-          "free in that warehouse, is committed, or its serial units were sold. No approval",
+          "free in that warehouse, is committed, or its serial units were sold. Other quantities or " +
+          "another warehouse make a pending or approved GRN a draft again, any edit a rejected one",
         params: deliveryNoParams,
         body: deliveryBody,
         response: { 200: goodsReceivedNote },
@@ -136,10 +142,54 @@ const routes: FastifyPluginAsyncZod = async (app) => {
   )
 
   app.post(
+    "/:id/submit",
+    {
+      schema: {
+        description:
+          "Draft with something received → pending, or approved when GRNs don't need approval (Admin → Approvals). " +
+          "409 GOODS_RECEIVED_NOTE_STATUS when it isn't a draft",
+        params: goodsReceivedNoteIdParams,
+        response: { 200: goodsReceivedNote },
+      },
+      config: { permission: "GOODS_RECEIVED_NOTES.EDIT" },
+    },
+    (req) => submitGoodsReceivedNote(req.params.id, actorOf(req)),
+  )
+
+  app.post(
+    "/:id/approve",
+    {
+      schema: {
+        description: "Pending only (409 GOODS_RECEIVED_NOTE_STATUS). Moves no stock: its goods may now be marked received",
+        params: goodsReceivedNoteIdParams,
+        response: { 200: goodsReceivedNote },
+      },
+      config: { permission: "GOODS_RECEIVED_NOTES.APPROVE" },
+    },
+    (req) => approveGoodsReceivedNote(req.params.id, actorOf(req)),
+  )
+
+  app.post(
+    "/:id/reject",
+    {
+      schema: {
+        description: "Pending only (409 GOODS_RECEIVED_NOTE_STATUS). Its deliveries can then be edited and it can be submitted again",
+        params: goodsReceivedNoteIdParams,
+        body: rejectBody,
+        response: { 200: goodsReceivedNote },
+      },
+      config: { permission: "GOODS_RECEIVED_NOTES.REJECT" },
+    },
+    (req) => rejectGoodsReceivedNote(req.params.id, req.body.reason, actorOf(req)),
+  )
+
+  app.post(
     "/:id/mark-partially-completed",
     {
       schema: {
-        description: "Puts every delivery entered since the last time into stock (→ partiallyCompleted); the GRN stays editable",
+        description:
+          "Puts every delivery entered since the last time into stock (→ partiallyCompleted); the GRN stays editable. " +
+          "409 GOODS_RECEIVED_NOTE_STATUS until it is approved, when GRNs need approval; the same for completing",
         params: goodsReceivedNoteIdParams,
         response: { 200: goodsReceivedNote },
       },
@@ -179,7 +229,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
     "/:id/cancel",
     {
       schema: {
-        description: "Draft only (409 GOODS_RECEIVED_NOTE_STATUS once goods are in stock). Its PO or IR stays GRN created",
+        description: "Only before goods are in stock (409 GOODS_RECEIVED_NOTE_STATUS after). Its PO or IR stays GRN created",
         params: goodsReceivedNoteIdParams,
         body: reasonBody,
         response: { 200: goodsReceivedNote },

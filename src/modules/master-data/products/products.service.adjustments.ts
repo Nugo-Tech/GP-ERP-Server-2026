@@ -1,7 +1,8 @@
-import type { Prisma } from "#generated/prisma/client.js"
+import { Prisma } from "#generated/prisma/client.js"
 import { db } from "#core/db.js"
 import { ForbiddenError, NotFoundError } from "#http/errors.js"
 import { paginate, searchWords } from "#http/pagination.js"
+import { NO_QUANTITY, assertQuantityFits } from "#money/quantities.js"
 import type { Actor } from "#security/auth.plugin.js"
 import type { PermissionKey } from "#security/permissions.js"
 import { approveOnSave, listApprovals, recordApproval, savedStatus } from "#modules/admin/approvals/approvals.service.js"
@@ -22,7 +23,7 @@ import { adjust, lockProducts } from "#modules/warehouse/stock/stock.service.js"
 import { pickedWarehouse } from "#modules/warehouse/warehouses/warehouses.service.js"
 import { NotAdjustmentRequesterError, ProductDeletedError, StockAdjustmentNotPendingError, TrackingMismatchError } from "./products.errors.js"
 import { stockChangeOf } from "./products.rules.js"
-import { adjustedProductStock, type ListStockAdjustmentsQuery, type StockAdjustmentBody, type StockAdjustmentChange, stockAdjustmentChange } from "./products.schema.js"
+import { type ListStockAdjustmentsQuery, type StockAdjustmentBody, type StockAdjustmentChange, stockAdjustmentChange } from "./products.schema.js"
 import { getProduct } from "./products.service.js"
 
 // Stock changed by hand, with no document behind it, so it needs approval (Admin → Approvals, docs/decisions/
@@ -103,7 +104,7 @@ export async function getStockAdjustment(id: number) {
   const row = await db.stockAdjustment.findFirst({ where: { id, isDeleted: false }, select: adjustmentSelect })
   if (!row) throw new NotFoundError("Stock adjustment", String(id))
   const [approvals, product] = await Promise.all([listApprovals(SCREEN, id), getProduct(row.productId)])
-  return { adjustment: toResponse(row), approvals, product: adjustedProductStock.parse(product) }
+  return { adjustment: toResponse(row), approvals, product }
 }
 
 /** Saves the adjustment: pending when stock adjustments need approval, else applied at once. */
@@ -168,10 +169,11 @@ async function lockPendingAdjustment(tx: Tx, id: number) {
 /** Locks the product, as every stock movement does, so a concurrent sale can't take the same stock. */
 async function assertAdjustable(tx: Tx, { productId, warehouseId, change }: Adjustment) {
   await lockProducts(tx, [productId])
-  const product = await tx.product.findUnique({ where: { id: productId }, select: { sku: true, trackingType: true, isDeleted: true } })
+  const product = await tx.product.findUnique({ where: { id: productId }, select: { sku: true, trackingType: true, soldInFractions: true, isDeleted: true } })
   if (!product) throw new NotFoundError("Product", productId)
   if (product.isDeleted) throw new ProductDeletedError(product.sku)
   if ((change.add || change.register) && product.trackingType !== "serial") throw new TrackingMismatchError(product.sku)
+  if (change.quantity !== undefined) assertQuantityFits(product, new Prisma.Decimal(change.quantity))
   await pickedWarehouse(tx, warehouseId)
 }
 
@@ -185,26 +187,27 @@ async function assertPossibleNow(tx: Tx, { productId, warehouseId, change }: Adj
   if (taken > 0) await assertEnoughToTake(tx, { productId, sku: product.sku, stockAvailable: product.stockAvailable }, warehouseId, taken)
   if (change.quantity !== undefined && change.quantity < 0) {
     const withoutSerial = await stockWithoutSerial(tx, productId)
-    if (withoutSerial < -change.quantity) throw new SerialsNeededError(product.sku, -change.quantity - Math.max(withoutSerial, 0))
+    const short = Prisma.Decimal.max(withoutSerial, 0).neg().sub(change.quantity)
+    if (short.gt(0)) throw new SerialsNeededError(product.sku, short.toNumber())
   }
   if (change.remove) await assertUnitsInStock(tx, productId, change.remove)
   const newUnits = change.add ?? change.register
   if (newUnits) await assertSerialsFree(tx, newUnits.map((unit) => unit.serialNumber))
   if (change.register) {
     const withoutSerial = await stockWithoutSerial(tx, productId)
-    if (withoutSerial < change.register.length) throw new NoStockWithoutSerialError(product.sku, Math.max(withoutSerial, 0))
+    if (withoutSerial.lt(change.register.length)) throw new NoStockWithoutSerialError(product.sku, Math.max(withoutSerial.toNumber(), 0))
   }
 }
 
-async function assertEnoughToTake(tx: Tx, product: { productId: string; sku: string; stockAvailable: number }, warehouseId: number, taken: number) {
+async function assertEnoughToTake(tx: Tx, product: { productId: string; sku: string; stockAvailable: Prisma.Decimal }, warehouseId: number, taken: number) {
   const level = await tx.stockLevel.findUnique({
     where: { productId_warehouseId: { productId: product.productId, warehouseId } },
     select: { onHand: true, reserved: true },
   })
-  const free = (level?.onHand ?? 0) - (level?.reserved ?? 0)
-  const shortfall = (figure: string, has: number) => ({ productId: product.productId, sku: product.sku, figure, has, needed: taken })
-  if (free < taken) throw new NotEnoughStockError([shortfall("free in the warehouse (on hand − reserved)", free)])
-  if (product.stockAvailable < taken) throw new NotEnoughStockError([shortfall("available", product.stockAvailable)])
+  const free = level ? level.onHand.sub(level.reserved) : NO_QUANTITY
+  const shortfall = (figure: string, has: Prisma.Decimal) => ({ productId: product.productId, sku: product.sku, figure, has: has.toNumber(), needed: taken })
+  if (free.lt(taken)) throw new NotEnoughStockError([shortfall("free in the warehouse (on hand − reserved)", free)])
+  if (product.stockAvailable.lt(taken)) throw new NotEnoughStockError([shortfall("available", product.stockAvailable)])
 }
 
 async function assertUnitsInStock(tx: Tx, productId: string, ids: readonly number[]) {
@@ -225,7 +228,7 @@ async function applyAdjustment(tx: Tx, { productId, warehouseId, reason, change 
   const changeStock = (amount: number) => adjust(tx, warehouseId, [{ productId, quantity: amount }], { remarks: reason }, actor)
   if (quantity !== undefined) {
     await changeStock(quantity)
-    await assertStockWithoutSerialCovers(tx, productId, -quantity)
+    await assertStockWithoutSerialCovers(tx, productId, new Prisma.Decimal(quantity).neg())
   }
   if (add) {
     await changeStock(add.length)

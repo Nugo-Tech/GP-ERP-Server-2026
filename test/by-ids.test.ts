@@ -7,6 +7,8 @@ import { invoiceIdsQuery } from "#modules/sales/invoices/invoices.schema.js"
 import { productIdsQuery } from "#modules/master-data/products/products.schema.js"
 import { purchaseOrderIdsQuery } from "#modules/procurement/purchase-orders/purchase-orders.schema.js"
 import { quotationIdsQuery } from "#modules/sales/quotations/quotations.schema.js"
+import { repairQuotationIdsQuery } from "#modules/after-sales/repair-quotations/repair-quotations.schema.js"
+import { warrantyQuotationIdsQuery } from "#modules/after-sales/warranty-quotations/warranty-quotations.schema.js"
 import { supplierIdsQuery } from "#modules/master-data/suppliers/suppliers.schema.js"
 
 // The `ids` of every GET /<screen>/by-ids, which clients call after each live event (modules/system/events).
@@ -17,6 +19,8 @@ const numberIds = [
   ["invoices", invoiceIdsQuery],
   ["purchase orders", purchaseOrderIdsQuery],
   ["quotations", quotationIdsQuery],
+  ["repair quotations", repairQuotationIdsQuery],
+  ["warranty quotations", warrantyQuotationIdsQuery],
 ] as const
 
 const textIds = [

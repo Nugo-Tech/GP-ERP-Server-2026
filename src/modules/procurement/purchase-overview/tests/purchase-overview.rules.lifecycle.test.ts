@@ -14,6 +14,7 @@ const order = (
     international?: boolean
     po?: PurchaseOrderStatus
     grn?: GoodsReceivedNoteStatus
+    grnApproval?: "decided" | "automatic"
     automaticApproval?: boolean
   } = {},
 ): ProcurementLifecycleOrder => {
@@ -25,7 +26,15 @@ const order = (
     creator: ann,
     approved: status === "pending" || status === "rejected" || status === "cancelled" ? null : approval,
     purchaseOrder: changes.po ? { ...done, status: changes.po, approved: changes.po === "pending" ? null : approval } : null,
-    goodsReceivedNote: changes.grn ? { ...done, status: changes.grn, modifiedAt: at, deliveries: [done] } : null,
+    goodsReceivedNote: changes.grn 
+      ? {
+          ...done,
+          status: changes.grn,
+          modifiedAt: at,
+          approved: changes.grnApproval ? (changes.grnApproval === "automatic" ? automatic : decided) : null,
+          deliveries: [done],
+        }
+      : null,
   }
 }
 
@@ -49,6 +58,9 @@ describe("procurementStage", () => {
 
   it("follows the GRN once it is made", () => {
     expect(procurementStage(order("poCreated", { po: "grnCreated", grn: "draft" }))).toBe("goodsReceivedNoteDraft")
+    expect(procurementStage(order("poCreated", { po: "grnCreated", grn: "pending" }))).toBe("goodsReceivedNotePending")
+    expect(procurementStage(order("poCreated", { po: "grnCreated", grn: "rejected" }))).toBe("goodsReceivedNoteRejected")
+    expect(procurementStage(order("poCreated", { po: "grnCreated", grn: "approved" }))).toBe("goodsReceivedNoteApproved")
     expect(procurementStage(order("poCreated", { po: "grnCreated", grn: "partiallyCompleted" }))).toBe("partiallyReceived")
     expect(procurementStage(order("poCreated", { po: "grnCreated", grn: "completed" }))).toBe("completed")
     expect(procurementStage(order("grnCreated", { international: true, grn: "completedIncomplete" }))).toBe("completedIncomplete")
@@ -64,6 +76,7 @@ describe("procurementSteps", () => {
       "purchaseOrder:current",
       "poApproved:pending",
       "goodsReceivedNote:pending",
+      "grnApproved:pending",
       "receiving:pending",
       "completed:pending",
     ])
@@ -84,6 +97,7 @@ describe("procurementSteps", () => {
       "requisition:done",
       "purchaseOrder:current",
       "goodsReceivedNote:pending",
+      "grnApproved:pending",
       "receiving:pending",
       "completed:pending",
     ])
@@ -99,8 +113,29 @@ describe("procurementSteps", () => {
     expect(states(order("poCreated", { po: "grnCreated", grn: "cancelled" })).slice(3, 6)).toEqual([
       "poApproved:done",
       "goodsReceivedNote:stopped",
-      "receiving:pending",
+      "grnApproved:pending",
     ])
+  })
+
+  describe("the GRN's approval", () => {
+    const grnStates = (grn: GoodsReceivedNoteStatus, grnApproval?: "decided" | "automatic") =>
+      states(order("grnCreated", { international: true, grn, ...(grnApproval && { grnApproval }) })).slice(2)
+
+    it("waits in the GRN step, then is its own step", () => {
+      expect(grnStates("pending")).toEqual(["goodsReceivedNote:current", "grnApproved:pending", "receiving:pending", "completed:pending"])
+      expect(grnStates("rejected")).toEqual(["goodsReceivedNote:stopped", "grnApproved:pending", "receiving:pending", "completed:pending"])
+      expect(grnStates("approved", "decided")).toEqual(["goodsReceivedNote:done", "grnApproved:current", "receiving:pending", "completed:pending"])
+      expect(grnStates("partiallyCompleted", "decided")).toEqual(["goodsReceivedNote:done", "grnApproved:done", "receiving:current", "completed:pending"])
+    })
+
+    it("is left out when automatic, or when goods went into stock with none recorded", () => {
+      expect(grnStates("approved", "automatic")).toEqual(["goodsReceivedNote:current", "receiving:pending", "completed:pending"])
+      expect(grnStates("completed")).toEqual(["goodsReceivedNote:done", "receiving:done", "completed:done"])
+    })
+
+    it("is still to come for a GRN back in draft, whatever approval it had", () => {
+      expect(grnStates("draft", "automatic")).toContain("grnApproved:pending")
+    })
   })
 
   it("is all done once the GRN is completed, with the dates it knows", () => {

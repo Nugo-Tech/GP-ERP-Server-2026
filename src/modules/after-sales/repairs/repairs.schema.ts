@@ -1,7 +1,8 @@
 import { z } from "zod"
-import { dateOnly, money } from "#http/fields.js"
+import { dateOnly, money, quantity, quantityInput } from "#http/fields.js"
 import { documentListLimit, onlySearchesAbove100, pageQuery, pageResult, searchText } from "#http/pagination.js"
 import { invoiceStatus } from "#modules/sales/invoices/invoices.schema.js"
+import { quotationStatus } from "#modules/sales/quotations/quotations.schema.js"
 import { repairJobEvent, repairReceivedNoteStatus } from "#modules/after-sales/repair-received-notes/repair-received-notes.schema.js"
 import { serialNumberText } from "#modules/warehouse/serial-items/serial-items.schema.js"
 import { pickedWarehouseId } from "#modules/warehouse/warehouses/warehouses.schema.js"
@@ -70,7 +71,7 @@ export const repairPart = z.object({
   product: z.object({ sku: z.string(), title: z.string() }),
   warehouseId: z.number().int(),
   warehouse: z.object({ name: z.string() }),
-  quantity: z.number().int(),
+  quantity,
   trackingType: z
     .enum(["quantity", "serial"])
     .describe("The product's when the part was first added: serial needs a unit scanned for each before Complete, quantity may have some"),
@@ -89,6 +90,9 @@ export const repair = repairSummary.extend({
   }),
   parts: z.array(repairPart),
   completer: person.nullable(),
+  quotations: z
+    .array(z.object({ id: z.number().int(), quotationNumber: z.string(), status: quotationStatus, grandTotal: money }))
+    .describe("Its repair quotations (GET /repair-quotations/:id), newest first; at most one is open (active, expired or confirmed)"),
   invoices: z
     .array(z.object({ id: z.number().int(), draftNumber: z.string(), invoiceNumber: z.string().nullable(), status: invoiceStatus, grandTotal: money }))
     .describe("Its repair invoices (GET /repair-invoices/:id), newest first; at most one isn't cancelled"),
@@ -122,7 +126,7 @@ export const listRepairsQuery = pageQuery
 export const repairPartInput = z.object({
   productId,
   warehouseId: pickedWarehouseId.describe("The warehouse the part comes from (usually Replacement)"),
-  quantity: z.number().int().min(1).max(10000),
+  quantity: quantityInput,
 })
 
 const repairFields = z.object({

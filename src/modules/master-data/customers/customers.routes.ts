@@ -1,15 +1,16 @@
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod"
 import { syncQuery } from "#http/pagination.js"
+import { dropdownUserList } from "#modules/admin/dropdowns/dropdowns.schema.js"
 import { actorOf } from "#security/auth.plugin.js"
 import { createCustomerBody, customer, customerIdParams, customerIdsQuery, customerList, customerPage, customerSync, listCustomersQuery, updateCustomerBody } from "./customers.schema.js"
-import { createCustomer, deleteCustomer, getCustomer, listCustomers, listCustomersByIds, syncCustomers, updateCustomer } from "./customers.service.js"
+import { createCustomer, deleteCustomer, getCustomer, listCustomers, listCustomersByIds, listSalesPersons, syncCustomers, updateCustomer } from "./customers.service.js"
 
 const routes: FastifyPluginAsyncZod = async (app) => {
   app.get(
     "/",
     {
       schema: { querystring: listCustomersQuery, response: { 200: customerPage } },
-      config: { permission: "CUSTOMERS.VIEW", cache: ["Customer"] },
+      config: { permission: "CUSTOMERS.VIEW", cache: ["Customer", "User"] },
     },
     (req) => listCustomers(req.query),
   )
@@ -37,11 +38,21 @@ const routes: FastifyPluginAsyncZod = async (app) => {
     (req) => listCustomersByIds(req.query.ids),
   )
 
+  // For the sales person dropdown; which users it offers is set in Admin → Dropdowns.
+  app.get(
+    "/sales-persons",
+    {
+      schema: { response: { 200: dropdownUserList } },
+      config: { permission: "CUSTOMERS.VIEW", cache: ["UserDropdown", "UserDropdownUser", "UserDropdownRole", "User"] },
+    },
+    () => listSalesPersons(),
+  )
+
   app.get(
     "/:id",
     {
       schema: { params: customerIdParams, response: { 200: customer } },
-      config: { permission: "CUSTOMERS.VIEW", cache: ["Customer"] },
+      config: { permission: "CUSTOMERS.VIEW", cache: ["Customer", "User"] },
     },
     (req) => getCustomer(req.params.id),
   )

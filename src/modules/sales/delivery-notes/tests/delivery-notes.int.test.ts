@@ -23,6 +23,7 @@ let customerId: string
 let noteId: number
 let smallNoteId: number // issued from smallId
 let draftOnlyId: number // stays a draft
+let importedNoteId: number // delivered as an imported note
 let mainId: number // the Main warehouse
 let smallId: number // a test warehouse one person runs: separateVerifierAndIssuer off
 let restoreVerifiers: () => Promise<void>
@@ -67,6 +68,7 @@ beforeAll(async () => {
   noteId = await draftNote("")
   smallNoteId = await draftNote("-S")
   draftOnlyId = await draftNote("-D")
+  importedNoteId = await draftNote("-I")
   mainId = await mainWarehouseId()
   smallId = (await db.warehouse.create({ data: { name: `TEST-WH-${stamp}`, separateVerifierAndIssuer: false } })).id
 })
@@ -189,6 +191,14 @@ describe("dispatch and delivered", () => {
     expect(res.json().deliveredAt).not.toBeNull()
     expect((await deliver(user)).json().error.code).toBe("DELIVERY_NOTE_NOT_ISSUED")
     expect((await dispatch(user, { dispatchDate: today, deliveryMethod: "Courier" })).json().error.code).toBe("DELIVERY_NOTE_NOT_ISSUED")
+  })
+
+  it("shows an imported note delivered by nobody known; any other delivered note needs its person", async () => {
+    const delivered = { status: "delivered", deliveredAt: new Date(), itemVerifierId: user.id, itemIssuerId: user.id, issuedAt: new Date(), warehouseId: mainId } as const
+    await expect(db.deliveryNote.update({ where: { id: importedNoteId }, data: delivered })).rejects.toThrow("DeliveryNote_delivered_check")
+    await db.deliveryNote.update({ where: { id: importedNoteId }, data: { ...delivered, isImported: true } })
+    const res = await app.inject({ url: `/api/v1/delivery-notes/${importedNoteId}`, headers: { cookie: viewer.cookie } })
+    expect(res.json()).toMatchObject({ status: "delivered", deliveredAt: expect.any(String), deliveredById: null, deliveredBy: null })
   })
 
   it("refuses a cancelled note", async () => {

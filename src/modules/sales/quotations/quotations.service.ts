@@ -1,4 +1,4 @@
-import { Prisma, type QuotationStatus } from "#generated/prisma/client.js"
+import { Prisma, type QuotationStatus, type SalesDocumentType } from "#generated/prisma/client.js"
 import { db } from "#core/db.js"
 import { BadRequestError, ForbiddenError, NotFoundError } from "#http/errors.js"
 import { paginate, searchWords } from "#http/pagination.js"
@@ -10,8 +10,16 @@ import { getSettings, today, type Settings } from "#modules/admin/settings/setti
 import { calculateAmounts, checkExpectedTotal, fromHundredths, toHundredths } from "#money/cents.js"
 import { CALCULATION_VERSION, lineVatRate } from "#money/documentAmounts.js"
 import { roundMoney } from "#money/lineAmounts.js"
+import { assertQuantityFits } from "#money/quantities.js"
 import { cancelledInvoiceStatuses } from "#modules/sales/invoices/invoices.rules.js"
-import { QuotationInvoiceNotCancelledError, QuotationInvoicedError, QuotationNotActiveError } from "./quotations.errors.js"
+import {
+  QuotationInvoiceNotCancelledError,
+  QuotationInvoicedError,
+  QuotationNotActiveError,
+  RepairQuotationError,
+  WarrantyQuotationError,
+} from "./quotations.errors.js"
+import { cancelledStatusOf, editableStatuses, openQuotationStatuses } from "./quotations.rules.js"
 import { cancelledStatuses, permissionsForChange } from "./quotations.rules.permissions.js"
 import { type CreateQuotationBody, type ListQuotationsQuery, type QuotationItemInput, type UpdateQuotationBody } from "./quotations.schema.js"
 import { documentMadeWith } from "#http/requestKey.js"
@@ -21,6 +29,8 @@ import { documentMadeWith } from "#http/requestKey.js"
 // and the line's VAT rate onto each line, so a saved quotation never changes when they do.
 // Saving new lines soft-deletes the old ones. Only an active quotation can be edited or deleted; its status can change
 // until it's invoiceCreated, after which it can only be cancelled, once its invoice is (cancelledAfterFinalized).
+// Sales only: a repair's and a warranty claim's quotation (type service, warranty) are changed with their job or claim by
+// their own modules (modules/after-sales/repair-quotations, warranty-quotations), so these leave them out or refuse them.
 
 const summaryInclude = {
   customer: { select: { id: true, code: true, name: true } },
@@ -58,11 +68,6 @@ const detailInclude = {
 
 export type QuotationDetail = Prisma.QuotationGetPayload<{ include: typeof detailInclude }>
 
-// Quotations that still need someone: not yet invoiced or cancelled. `since` keeps them in a list however old they are.
-const openQuotationStatuses: QuotationStatus[] = ["active", "expired", "creditConfirmed", "paymentConfirmed"]
-// Expired is only a mark: the quotation is edited and continued as if it were active.
-const editableStatuses: QuotationStatus[] = ["active", "expired"]
-
 export function listQuotations({ q, since, customerId, salesManagerId, status, from, to, includeDeleted, ...page }: ListQuotationsQuery) {
   const where: Prisma.QuotationWhereInput = {
     AND: [
@@ -78,6 +83,7 @@ export function listQuotations({ q, since, customerId, salesManagerId, status, f
     ...(status && { status }),
     ...((from || to) && { quotationDate: { ...(from && { gte: from }), ...(to && { lte: to }) } }),
     ...(!includeDeleted && { isDeleted: false }),
+    type: "sales",
   }
   return paginate(
     page,
@@ -91,12 +97,13 @@ export function listQuotations({ q, since, customerId, salesManagerId, status, f
  * client keeping the list can take them out.
  */
 export function listQuotationsByIds(ids: number[]) {
-  return db.quotation.findMany({ where: { id: { in: ids } }, include: summaryInclude, orderBy: { id: "desc" } })
+  return db.quotation.findMany({ where: { id: { in: ids }, type: "sales" }, include: summaryInclude, orderBy: { id: "desc" } })
 }
 
 export async function getQuotation(id: number): Promise<QuotationDetail> {
   const quotation = await db.quotation.findUnique({ where: { id }, include: detailInclude })
   if (!quotation) throw new NotFoundError("Quotation", String(id))
+  assertSales(id, quotation.type)
   return quotation
 }
 
@@ -159,6 +166,7 @@ export async function updateQuotation(
     const before = await tx.quotation.findUnique({
       where: { id },
       select: {
+        type: true,
         status: true,
         isDeleted: true,
         customerId: true,
@@ -168,7 +176,8 @@ export async function updateQuotation(
       },
     })
     if (!before) throw new NotFoundError("Quotation", String(id))
-    const status = data.status === "cancelled" ? cancelledStatus(before.status) : data.status
+    assertSales(id, before.type)
+    const status = data.status === "cancelled" ? cancelledStatusOf(before.status) : data.status
     const after = { status: status ?? before.status, isDeleted: data.isDeleted ?? before.isDeleted }
     if (before.status === "cancelledAfterFinalized") throw new QuotationInvoicedError(id)
     if (before.status === "invoiceCreated" && after.status !== "cancelledAfterFinalized") throw new QuotationInvoicedError(id)
@@ -205,7 +214,7 @@ export async function updateQuotation(
         ...data,
         status,
         ...built?.totals,
-        ...confirmedBy(before.status, after.status, actor),
+        ...confirmation(before.status, after.status, actor),
         ...(cancels && { cancelReason, cancelledBy: actor.id, cancelledAt: modified.modifiedAt }),
         ...modified,
       },
@@ -224,33 +233,13 @@ export async function deleteQuotation(id: number, actor: Actor) {
 }
 
 /**
- * The status a cancelled quotation gets: it keeps the confirmation it had (cancelledAfterCredit/Payment), so the
- * client still sees how far it got. Cancelling one that's already cancelled leaves it as it is.
+ * Who confirmed, and when: the actor now when the status becomes paymentConfirmed or creditConfirmed, nobody once it's
+ * active again. Cancelling keeps it, like cancelledAfterCredit/Payment keep the confirmation.
  */
-function cancelledStatus(current: QuotationStatus): QuotationStatus {
-  switch (current) {
-    case "creditConfirmed":
-      return "cancelledAfterCredit"
-    case "paymentConfirmed":
-      return "cancelledAfterPayment"
-    case "invoiceCreated":
-      return "cancelledAfterFinalized"
-    case "cancelledAfterCredit":
-    case "cancelledAfterPayment":
-      return current
-    default:
-      return "cancelled"
-  }
-}
-
-/**
- * Who confirmed: the actor when the status becomes paymentConfirmed or creditConfirmed, nobody once it's active again.
- * Cancelling keeps it, like cancelledAfterCredit/Payment keep the confirmation.
- */
-function confirmedBy(before: QuotationStatus, after: QuotationStatus, actor: Actor) {
+function confirmation(before: QuotationStatus, after: QuotationStatus, actor: Actor) {
   if (after === before) return {}
-  if (after === "paymentConfirmed" || after === "creditConfirmed") return { confirmedById: actor.id }
-  if (after === "active") return { confirmedById: null }
+  if (after === "paymentConfirmed" || after === "creditConfirmed") return { confirmedById: actor.id, confirmedAt: new Date() }
+  if (after === "active") return { confirmedById: null, confirmedAt: null }
   return {}
 }
 
@@ -262,7 +251,7 @@ async function buildLines(items: QuotationItemInput[], settings: Settings) {
   const productIds = [...new Set(items.map((item) => item.productId))]
   const products = await db.product.findMany({
     where: { id: { in: productIds } },
-    select: { id: true, sku: true, title: true, price: true, cost: true, vatRate: true, trackingType: true, isDeleted: true },
+    select: { id: true, sku: true, title: true, price: true, cost: true, vatRate: true, trackingType: true, soldInFractions: true, isDeleted: true },
   })
   const byId = new Map(products.map((product) => [product.id, product]))
   // A serial-tracked product is on one line, as its invoice needs it (invoices.service.ts buildLines).
@@ -274,12 +263,13 @@ async function buildLines(items: QuotationItemInput[], settings: Settings) {
   const inputs = items.map((item, index) => {
     const product = byId.get(item.productId)
     if (!product || product.isDeleted) throw new BadRequestError(`Line ${index + 1}: product ${item.productId} doesn't exist or is deleted`)
+    assertQuantityFits(product, item.quantity)
     const discountValue = roundMoney(item.discountValue)
     return {
       item,
       product,
-      // What documentAmounts calculates with, in hundredths (cents, or hundredths of a %).
-      quantity: BigInt(item.quantity),
+      // What documentAmounts calculates with, in hundredths (of a unit, cents, or hundredths of a %).
+      quantity: toHundredths(item.quantity),
       unitPrice: toHundredths(roundMoney(item.unitPrice ?? product.price)),
       discountType: item.discountType,
       discountValue: toHundredths(discountValue),
@@ -316,8 +306,14 @@ async function buildLines(items: QuotationItemInput[], settings: Settings) {
   return { lines, totals }
 }
 
+/** 409 for a repair's or warranty claim's quotation: the code tells a link that knows only the id which page to open. */
+function assertSales(id: number, type: SalesDocumentType) {
+  if (type === "service") throw new RepairQuotationError(id)
+  if (type === "warranty") throw new WarrantyQuotationError(id)
+}
+
 /** Locks the quotation's invoices (after the quotation, as making one does) and refuses while one isn't cancelled. */
-async function assertInvoicesCancelled(tx: Prisma.TransactionClient, quotationId: number) {
+export async function assertInvoicesCancelled(tx: Prisma.TransactionClient, quotationId: number) {
   await tx.$executeRaw`SELECT 1 FROM "Invoice" WHERE "quotationId" = ${quotationId} ORDER BY id FOR UPDATE`
   const live = await tx.invoice.findFirst({
     where: { quotationId, status: { notIn: cancelledInvoiceStatuses } },
@@ -326,7 +322,7 @@ async function assertInvoicesCancelled(tx: Prisma.TransactionClient, quotationId
   if (live) throw new QuotationInvoiceNotCancelledError(live.invoiceNumber ?? live.draftNumber)
 }
 
-function assertValidUntil(quotationDate: Date, validUntil: Date | null | undefined) {
+export function assertValidUntil(quotationDate: Date, validUntil: Date | null | undefined) {
   if (validUntil && validUntil < quotationDate) throw new BadRequestError("validUntil can't be before the quotation date")
 }
 

@@ -5,7 +5,7 @@ import { Prisma, type InvoiceStatus, type SalesDocumentType } from "#generated/p
 import { getSettings } from "#modules/admin/settings/settings.service.js"
 import { mainBranchId, startApp } from "#test/helpers.js"
 import { RevenueMismatchError, type Amounts, type Revenue, type RevenueFigures } from "../revenue.rules.js"
-import { checkInvoiceAmounts, revenue } from "../revenue.service.js"
+import { checkCreditNoteAmounts, checkInvoiceAmounts, revenue } from "../revenue.service.js"
 
 // Two parts. "Known invoices": invoices made inside a transaction that is always rolled back, in 2099 where no real
 // invoice is, so every figure is known to the cent and nothing is left in the database. "Real invoices": reads the
@@ -341,6 +341,79 @@ describe("revenue: cancelled invoices", () => {
   })
 })
 
+describe("revenue: credit notes", () => {
+  /** An imported credit note (it needs no user) of one line, for all or part of the invoice's first line. */
+  async function creditNote(tx: Prisma.TransactionClient, invoiceId: number, line: Line, { approvedAt = "2099-05-10T06:00:00Z", status = "approved" as "approved" | "cancelled" } = {}) {
+    const invoiceItem = await tx.invoiceItem.findFirstOrThrow({ where: { invoiceId }, orderBy: { lineNo: "asc" }, select: { id: true } })
+    const amounts = { subtotal: d(line.subtotal), taxTotal: d(line.tax), discountTotal: d(line.discount ?? "0") }
+    const grandTotal = amounts.subtotal.sub(amounts.discountTotal).add(amounts.taxTotal)
+    const note = await tx.creditNote.create({
+      data: {
+        creditNoteNumber: `TEST-CN-${Date.now()}-${++made}`,
+        type: "goodsReturn",
+        status,
+        invoiceId,
+        customerId: base.customerId,
+        ...amounts,
+        grandTotal,
+        approvedAt: status === "approved" ? new Date(approvedAt) : null,
+        isImported: true,
+        branchId: base.branchId,
+        items: {
+          create: {
+            lineNo: 1,
+            invoiceItemId: invoiceItem.id,
+            productId: base.productId,
+            description: "Revenue test line",
+            quantity: 1,
+            unitPrice: amounts.subtotal,
+            taxRate: d("18"),
+            subtotal: amounts.subtotal,
+            discountAmount: amounts.discountTotal,
+            taxAmount: amounts.taxTotal,
+            lineTotal: grandTotal,
+          },
+        },
+      },
+      select: { id: true },
+    })
+    return note.id
+  }
+
+  it("sales are invoices less approved credit notes, in the month each was approved", async () => {
+    await rolledBack(async (tx) => {
+      const sale = await invoice(tx, { lines: [{ subtotal: "1000.00", discount: "100.00", tax: "162.00" }] })
+      const march = await revenue({ from: "2099-03-01", to: "2099-03-31" }, tx)
+      const id = await creditNote(tx, sale, { subtotal: "500.00", discount: "50.00", tax: "81.00" })
+      await creditNote(tx, sale, { subtotal: "77.00", tax: "0.00" }, { status: "cancelled" })
+
+      expect(await revenue({ from: "2099-03-01", to: "2099-03-31" }, tx)).toEqual(march)
+      const { months, total } = await revenue(year, tx)
+      expect(months.map((m) => [m.month, m.net.sales.gross.toFixed(2)])).toEqual([["2099-03", "1062.00"], ["2099-05", "-531.00"]])
+      expect(text(total.credited.sales)).toEqual({ invoices: 1, net: "450.00", vat: "81.00", gross: "531.00" })
+      expect(text(total.net.total)).toEqual({ invoices: 1, net: "450.00", vat: "81.00", gross: "531.00" })
+      expect(await checkCreditNoteAmounts([id], tx)).toEqual([])
+    })
+  })
+
+  it("an approved credit note and its lines never change", async () => {
+    await rolledBack(async (tx) => {
+      const sale = await invoice(tx, { lines: [{ subtotal: "1000.00", tax: "180.00" }] })
+      const id = await creditNote(tx, sale, { subtotal: "500.00", tax: "90.00" })
+      for (const change of [
+        () => tx.creditNote.update({ where: { id }, data: { subtotal: d("1.00"), taxTotal: d("0"), grandTotal: d("1.00") } }),
+        () => tx.creditNote.update({ where: { id }, data: { isDeleted: true } }),
+        () => tx.creditNote.update({ where: { id }, data: { status: "cancelled", approvedAt: null } }),
+        () => tx.creditNoteItem.updateMany({ where: { creditNoteId: id }, data: { quantity: 2 } }),
+      ]) {
+        await tx.$executeRaw`SAVEPOINT guard`
+        await expect(change()).rejects.toThrow(/is approved/)
+        await tx.$executeRaw`ROLLBACK TO SAVEPOINT guard`
+      }
+    })
+  })
+})
+
 describe("revenue guards in the database", () => {
   /** Expects `work` to be refused by the database, then carries on in the same transaction. */
   async function refused(tx: Prisma.TransactionClient, work: () => Promise<unknown>, message: RegExp) {
@@ -447,9 +520,10 @@ describe("revenue: real invoices (read only)", () => {
     const figures = await revenue({ from: "1990-01-01", to: "2098-12-31" })
     await expectSameAsOrm(figures.total, await dayStarts("1990-01-01", "2099-01-01"))
     // Over all time every cancelled invoice is also invoiced, so what is left is the amounts of the invoices still
-    // finalized, summed by the ORM on its own.
+    // finalized, less the approved credit notes, summed by the ORM on its own.
     const stillFinalized = await db.invoice.aggregate({ where: { status: "finalized", isDeleted: false }, _count: true, _sum: { grandTotal: true } })
-    expect(figures.total.net.total.gross.toFixed(2)).toBe((stillFinalized._sum.grandTotal ?? d("0")).toFixed(2))
+    const credited = await db.creditNote.aggregate({ where: { status: "approved", isDeleted: false }, _sum: { grandTotal: true } })
+    expect(figures.total.net.total.gross.toFixed(2)).toBe((stillFinalized._sum.grandTotal ?? d("0")).sub(credited._sum.grandTotal ?? 0).toFixed(2))
     expect(figures.total.net.total.invoices).toBe(stillFinalized._count)
   })
 
@@ -477,6 +551,11 @@ describe("revenue: real invoices (read only)", () => {
 
   it("no real invoice holds amounts that don't add up (only test fixtures may)", async () => {
     const problems = await checkInvoiceAmounts()
+    expect(problems.filter((p) => !p.number.startsWith("TEST-"))).toEqual([])
+  })
+
+  it("nor does a real credit note, or credit more than its invoice charged", async () => {
+    const problems = await checkCreditNoteAmounts()
     expect(problems.filter((p) => !p.number.startsWith("TEST-"))).toEqual([])
   })
 })

@@ -188,6 +188,13 @@ describe("salesSteps", () => {
     expect(steps.at(-1)).toMatchObject({ key: "delivered", at, by: "Dan" })
   })
 
+  it("is all done on an imported delivered note, with no name when the old system kept none", () => {
+    const delivered = note({ status: "delivered", issuedAt: at, deliveredAt: at })
+    const steps = salesSteps(order("invoiceCreated", [invoice("finalized", { isImported: true, deliveryNotes: [delivered] })]))
+    expect(steps.every((s) => s.state === "done")).toBe(true)
+    expect(steps.at(-1)).toMatchObject({ key: "delivered", at, by: null })
+  })
+
   it("tells when and by whom the reached steps were done, and nothing for the pending ones", () => {
     const steps = salesSteps(order("invoiceCreated", [invoice("finalized", { deliveryNotes: [note({ itemVerifier: { name: "Vic" } })] })]))
     expect(steps.find((s) => s.key === "invoiced")).toMatchObject({ at, by: "Ann" })

@@ -1,3 +1,4 @@
+import type { Prisma } from "#generated/prisma/client.js"
 import type { StockTransferStatus } from "#generated/prisma/client.js"
 import { AppError } from "#http/errors.js"
 
@@ -45,10 +46,10 @@ export class StockTransferInvoiceError extends AppError {
 
 /** An invoice whose stock is on a transfer can't be issued until it has been received. */
 export class InvoiceStockOnTransferError extends AppError {
-  constructor(transfers: { stockTransferNumber: string; quantity: number }[]) {
+  constructor(transfers: { stockTransferNumber: string; quantity: Prisma.Decimal }[]) {
     const list = transfers.map(({ stockTransferNumber, quantity }) => `${quantity} on ${stockTransferNumber}`).join(", ")
     super(409, "INVOICE_STOCK_ON_TRANSFER", `Some of this invoice's goods are on a stock transfer (${list}): receive them first`, {
-      transfers,
+      transfers: transfers.map((transfer) => ({ ...transfer, quantity: transfer.quantity.toNumber() })),
     })
   }
 }

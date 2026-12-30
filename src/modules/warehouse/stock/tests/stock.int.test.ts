@@ -4,7 +4,7 @@ import { dbEvents } from "#cache/db-events.plugin.js"
 import { db } from "#core/db.js"
 import { cleanupTestUsers, keepApprovalRule, mainWarehouseId, replacementWarehouseId, signIn, startApp, type TestUser } from "#test/helpers.js"
 import { STOCK_CHANGE_CHANNEL } from "../stock.events.js"
-import { checkStock } from "../stock.service.js"
+import { checkStock, commitImported, importStock } from "../stock.service.js"
 
 let app: App
 let user: TestUser // can view, create and edit products, and adjust their stock
@@ -158,6 +158,44 @@ describe("stock", () => {
     await db.product.update({ where: { id: productId }, data: { stockAvailable: { increment: 1 } } })
     expect(await checkStock([productId])).toEqual([{ productId, sku: expect.any(String), problem: "8 available, but 7 on hand − 0 committed − 0 reserved = 7" }])
     await db.product.update({ where: { id: productId }, data: { stockAvailable: { decrement: 1 } } })
+  })
+
+  it("takes a fraction of a unit only for a product sold in fractions, and sends it live", async () => {
+    const refused = await adjustStock(1.5)
+    expect(refused.statusCode).toBe(400)
+    expect(refused.json().error.message).toContain("sold in whole units")
+
+    const edit = (body: object) => app.inject({ method: "PATCH", url: `/api/v1/products/${productId}`, headers: { cookie: user.cookie }, payload: body })
+    expect((await edit({ soldInFractions: true })).json()).toMatchObject({ soldInFractions: true })
+    const before = (await db.product.findUniqueOrThrow({ where: { id: productId } })).stockAvailable
+    const event = nextStockChange(productId)
+    expect((await adjustStock(1.25)).statusCode).toBe(200)
+    expect(await event).toMatchObject({ stockAvailable: before.add(1.25).toNumber() })
+    expect(await checkStock([productId])).toEqual([])
+
+    // The stock is no longer whole, so the product can't go back to whole units until it is.
+    expect((await edit({ soldInFractions: false })).json().error.code).toBe("PRODUCT_HAS_FRACTIONS")
+    expect((await adjustStock(-1.25)).statusCode).toBe(200)
+    expect((await edit({ soldInFractions: false })).json()).toMatchObject({ soldInFractions: false })
+  })
+
+  it("adds up after an import puts old stock on hand and commits an open delivery's goods", async () => {
+    class Undo extends Error {}
+    const imported = db.$transaction(async (tx) => {
+      const before = await tx.product.findUniqueOrThrow({ where: { id: productId }, select: { stockAvailable: true, stockCommitted: true } })
+      await importStock(tx, mainId, [{ productId, quantity: 5 }], { remarks: "Import test" })
+      await commitImported(tx, [{ productId, quantity: 2 }], { remarks: "Import test" })
+      const after = await tx.product.findUniqueOrThrow({
+        where: { id: productId },
+        select: { stockAvailable: true, stockCommitted: true, stockLevels: { select: { onHand: true, reserved: true } } },
+      })
+      expect(after).toMatchObject({ stockAvailable: before.stockAvailable.add(3), stockCommitted: before.stockCommitted.add(2) })
+      // The rule checkStock tests, which reads outside this transaction.
+      const free = after.stockLevels.reduce((sum, level) => sum + level.onHand.sub(level.reserved).toNumber(), 0)
+      expect(after.stockAvailable.toNumber()).toBe(free - after.stockCommitted.toNumber())
+      throw new Undo()
+    })
+    await expect(imported).rejects.toThrow(Undo)
   })
 
   it("reports a product with more units recorded than its stock, wherever they were last seen", async () => {

@@ -20,7 +20,7 @@ export type CurrentUser = z.infer<typeof currentUser>
 
 /**
  * The user behind a session, with their role's permissions; null when they're unknown or deactivated. Runs on every
- * authenticated request, so it's cached in Redis against every table it reads: deactivation, a new role or changed
+ * authenticated request, so it's cached against every table it reads: deactivation, a new role or changed
  * grants apply on the user's next request.
  */
 export function getCurrentUser(userId: string): Promise<CurrentUser | null> {

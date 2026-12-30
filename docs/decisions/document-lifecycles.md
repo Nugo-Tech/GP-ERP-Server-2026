@@ -30,7 +30,8 @@ a rule only with the owner, and then change the reason too.
 
 6. **A document that physically moved goods is never cancelled.** An issued or delivered delivery note and a GRN with
    stock added (partially completed or completed) record something that happened in the real world. Correcting them
-   is a new document: a **return** (customer return, supplier return), not yet built.
+   is a new document: a **return**. A customer return is a credit note ([credit-notes.md](credit-notes.md)); supplier
+   returns aren't built yet.
    Why: cancelling would make the system say goods didn't move when they did. A return records the correction as its
    own event, with who, when and why.
 
@@ -40,15 +41,19 @@ a rule only with the owner, and then change the reason too.
    - Purchase orders: they commit money to a supplier.
    - Invoice cancellations after finalized: committed stock comes back.
    - Stock adjustments: they change stock with no document behind them.
-   GRNs and delivery notes need no approval: they record what arrived or left, and are never cancelled once goods moved
-   (rule 6).
+   - Goods received notes (owner's decision, 2026-12-29): stock is at stake. What a GRN says arrived is added to stock
+     and can't be cancelled afterwards (rule 6), so someone checks it first, as in the old ERP. Approved once, before
+     its first goods go into stock; later deliveries need no second approval. An approval covers what the approver
+     saw: if quantities or the warehouse change before anything is in stock, it is submitted again.
+   - Credit notes: returned goods go into stock and sales go down.
+   Delivery notes need no approval: they record what left, and are never cancelled once goods moved (rule 6).
 
 8. **A document saved while its approval was off has no Approved step.** Its lifecycle shows only its other steps.
    Documents saved while approval was on keep the Approved step, even after approval is switched off.
    Why: the steps show what really happened to that document. Stored as `Approval.isAutomatic`.
 
 9. **Any document can be edited until it is finalized.** A GRN stays editable while partially completed (warehouse,
-   quantities, serial numbers), with no approval, provided the checks pass: nothing it brought in has been sold,
+   quantities, serial numbers), with no second approval, provided the checks pass: nothing it brought in has been sold,
    committed or moved.
 
 10. **Stock of a sale:** finalizing an invoice **commits** its stock (sold: no longer available to quotations or
@@ -68,6 +73,11 @@ a rule only with the owner, and then change the reason too.
 | 2 Customer accepted | Payment confirmed / Credit confirmed | Cancelled after payment / Cancelled after credit |
 | 3 Finalized | Invoice created | Cancelled after finalized (only once its invoice is cancelled) |
 
+A repair's and a warranty claim's quotation has the same stages, but is never reopened, deleted or restored: a new one is
+made ([after-sales-quotations.md](../plans/after-sales-quotations.md)). Its confirmation is copied to the invoice made
+from it, so the invoice starts Payment confirmed or Credit confirmed. A 0.00 quotation has nothing to confirm and is
+invoiced from stage 1.
+
 ### Invoice
 | Stage | Status | Cancel |
 |---|---|---|
@@ -81,6 +91,12 @@ a rule only with the owner, and then change the reason too.
 | 1 Created | Draft | Cancelled (stock stays committed to the invoice; the invoice can get a new delivery note) |
 | 2 Goods left the warehouse | Issued | none (rule 6) |
 | 3 Customer received | Delivered | none (rule 6) |
+
+### Credit note (goods returned or an amount only, on a finalized invoice)
+| Stage | Status | Cancel |
+|---|---|---|
+| 1 Created | Pending: nothing moved (Rejected → edit → Pending) | Cancelled |
+| 2 Finalized (at once when approval is off) | Approved: the goods are in stock, the units free, and the reports count it | none (rule 6) |
 
 ### Internal requisition
 | Stage | Status | Cancel |
@@ -99,9 +115,10 @@ a rule only with the owner, and then change the reason too.
 ### Goods received note (one per order)
 | Stage | Status | Cancel |
 |---|---|---|
-| 1 Created | Draft: quantities entered, nothing in stock | Cancelled |
-| 2 Receiving | Partially completed: the user marks it; what was entered goes into stock. More can be added and marked again | none (rule 6) |
-| 3 Finished | Completed / Completed (incomplete delivery, with a reason) | none (rule 6) |
+| 1 Created | Draft: quantities entered, nothing in stock → Pending: submitted for approval (Rejected → edit → Draft → submit again) | Cancelled |
+| 2 Approved (skipped when approval is off) | Approved: nothing in stock yet. Other quantities or another warehouse → Draft | Cancelled |
+| 3 Receiving | Partially completed: the user marks it; what was entered goes into stock. More can be added and marked again | none (rule 6) |
+| 4 Finished | Completed / Completed (incomplete delivery, with a reason) | none (rule 6) |
 
 - On an approved PO or international IR: **Create draft GRN** (a draft for the warehouse team) and **Finalize and
   create GRN** (the same, opened at once to fill in). Both set the PO / IR to "GRN created".
@@ -112,7 +129,7 @@ a rule only with the owner, and then change the reason too.
 
 ## Not built yet (owner's to-do)
 
-- **Return documents** (customer and supplier returns): the only way to correct goods that moved (rule 6).
+- **Supplier returns**: the only way to correct goods received that moved (rule 6).
 - **Notifications**: tell approvers when a document waits for them (e.g. a new IR), and the warehouse team when a draft
   GRN is made. The separate buttons above exist so each action can notify the right people.
 - **System documentation**: start from this file; every rule here has its reason and belongs in it.

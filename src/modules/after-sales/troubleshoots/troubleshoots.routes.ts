@@ -58,7 +58,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
       schema: { params: troubleshootIdParams, response: { 200: troubleshoot } },
       // Invoice and InvoiceItem: its warranty invoices (a draft's fee changes without touching the claim) and the faulty
       // unit's warranty end.
-      config: { permission: "TROUBLESHOOTS.VIEW", cache: ["Troubleshoot", "TroubleshootEvent", "Customer", "Product", "User", "Invoice", "InvoiceItem"] },
+      config: { permission: "TROUBLESHOOTS.VIEW", cache: ["Troubleshoot", "TroubleshootEvent", "Customer", "Product", "User", "Invoice", "InvoiceItem", "Quotation"] },
     },
     (req) => getTroubleshoot(req.params.id),
   )
@@ -163,7 +163,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
         params: troubleshootIdParams,
         body: setFeeBody,
         response: { 200: troubleshoot },
-        description: "Sets the fee the customer pays for the claim (without VAT), or removes it with null. Before it is issued or cancelled.",
+        description: "Sets the fee the customer pays for the claim (without VAT), or removes it with null. Before it is issued or cancelled, and not while it has an open quotation (409 `QUOTATION_OPEN`).",
       },
       config: { permission: "TROUBLESHOOTS.SET_FEE" },
     },
@@ -177,7 +177,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
         params: troubleshootIdParams,
         body: cancelTroubleshootBody,
         response: { 200: troubleshoot },
-        description: "With a reason, any time before it is issued (409 `TROUBLESHOOT_STATUS` otherwise).",
+        description: "With a reason, any time before it is issued (409 `TROUBLESHOOT_STATUS` otherwise) and once it has no open quotation (409 `QUOTATION_OPEN`).",
       },
       config: { permission: "TROUBLESHOOTS.CANCEL" },
     },

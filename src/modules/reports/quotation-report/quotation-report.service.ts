@@ -77,6 +77,7 @@ async function datedIn(query: QuotationReportQuery) {
   checkPeriod(from, to)
   checkAmountRange(minAmount, maxAmount)
   const where = {
+    type: "sales",
     isDeleted: false,
     quotationDate: { gte: new Date(from), lte: new Date(to) },
     ...(branch === undefined ? {} : { branchId: branch }),

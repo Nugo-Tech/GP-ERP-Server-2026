@@ -28,9 +28,9 @@ const PEOPLE_FIELDS: { collection: string; field: string; done: string; date: st
   { collection: "purchaseorders", field: "approvedBy", done: "purchase orders approved", date: "_id", by: "id", to: "Approval.createdBy" },
   { collection: "purchaseorders", field: "cancelledBy", done: "purchase orders cancelled", date: "_id", by: "id", to: "PurchaseOrder.cancelledBy" },
   { collection: "grns", field: "preparedBy", done: "GRNs made", date: "_id", by: "id", to: "GoodsReceivedNote.createdBy" },
-  { collection: "grns", field: "approvedBy", done: "GRNs approved", date: "_id", by: "id", to: "To decide in step 8" },
-  { collection: "paymentreceipts", field: "uploader", done: "payment receipts made", date: "_id", by: "id", to: "No table yet (step 9)" },
-  { collection: "creditnotes", field: "uploader", done: "credit notes made", date: "_id", by: "id", to: "No table yet (step 9)" },
+  { collection: "grns", field: "approvedBy", done: "GRNs approved", date: "_id", by: "id", to: "Approval.createdBy" },
+  { collection: "paymentreceipts", field: "uploader", done: "payment receipts made", date: "_id", by: "id", to: "PaymentReceipt.createdBy" },
+  { collection: "creditnotes", field: "uploader", done: "credit notes made", date: "_id", by: "id", to: "CreditNote.createdBy" },
   { collection: "repairreceivednotes", field: "receivedBy", done: "repair items received", date: "_id", by: "id", to: "RepairReceivedNote.receivedById" },
   { collection: "repairreceivednotes", field: "createdBy", done: "repair received notes made", date: "_id", by: "id", to: "RepairReceivedNote.createdBy" },
   { collection: "repairs", field: "technician", done: "repairs as technician", date: "_id", by: "id", to: "Repair.technicianId" },
@@ -49,8 +49,11 @@ const UPLOADER_OTHER_NAMES: Record<string, string> = { "edison@gundapower.com": 
 const MAKE_AND_APPROVE: [string, PermissionKey, PermissionKey][] = [
   ["Internal requisition: make and approve", "INTERNAL_REQUISITIONS.CREATE", "INTERNAL_REQUISITIONS.APPROVE"],
   ["Purchase order: make and approve", "PURCHASE_ORDERS.CREATE", "PURCHASE_ORDERS.APPROVE"],
+  ["GRN: enter and approve", "GOODS_RECEIVED_NOTES.EDIT", "GOODS_RECEIVED_NOTES.APPROVE"],
   ["Stock transfer: make and approve", "STOCK_TRANSFERS.CREATE", "STOCK_TRANSFERS.APPROVE"],
+  ["Stock adjustment: make and approve", "PRODUCTS.ADJUST_STOCK", "STOCK_ADJUSTMENTS.APPROVE"],
   ["Invoice cancellation: ask for and approve", "INVOICES.CANCEL", "INVOICES.APPROVE_CANCEL"],
+  ["Credit note: make and approve", "CREDIT_NOTES.CREATE", "CREDIT_NOTES.APPROVE"],
   ["Quotation: make and confirm credit", "QUOTATIONS.CREATE", "QUOTATIONS.CONFIRM_CREDIT"],
   ["Quotation: make and confirm payment", "QUOTATIONS.CREATE", "QUOTATIONS.CONFIRM_PAYMENT"],
   ["Sales invoice: make and finalize", "INVOICES.CREATE", "INVOICES.FINALIZE"],
@@ -291,5 +294,5 @@ export async function users(dir: string) {
     ]),
     "",
   ].join("\n")
-  return { document, problems }
+  return { document, problems, resolved, accounts }
 }

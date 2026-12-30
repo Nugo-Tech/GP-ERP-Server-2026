@@ -1,12 +1,25 @@
 import { z } from "zod"
 import { pageQuery, pageResult, syncResult } from "#http/pagination.js"
 import { countryCode } from "#modules/admin/countries/countries.schema.js"
+import { dropdownUser } from "#modules/admin/dropdowns/dropdowns.schema.js"
 
+const userId = z.string().regex(/^USER\d{5,}$/, "Must be a user id like USER00001")
 const customerId = z.string().regex(/^CUST\d{6,}$/, "Must be a customer id like CUST000001")
 
 export const customerIdParams = z.object({ id: customerId })
 
 export const customerType = z.enum(["B2B", "B2C"])
+
+/** The birthdays of a customer's people, a JSONB column. */
+export const birthdays = z
+  .array(
+    z.object({
+      role: z.string().trim().min(1).max(100).describe("e.g. Director"),
+      name: z.string().trim().min(1).max(200),
+      date: z.iso.date(),
+    }),
+  )
+  .max(20)
 
 export const customer = z.object({
   id: z.string(),
@@ -21,15 +34,17 @@ export const customer = z.object({
   city: z.string().nullable(),
   district: z.string().nullable(),
   province: z.string().nullable(),
-  country: z.string(),
+  country: z.string().nullable(),
   contactPerson: z.string().nullable(),
   contactPhones: z.array(z.string()),
   vatNumber: z.string().nullable(),
   tinNumber: z.string().nullable(),
   pvNumber: z.string().nullable(),
+  seaRegistrationNumber: z.string().nullable().describe("Sri Lanka Sustainable Energy Authority registration"),
+  salesPerson: dropdownUser.nullable().describe("Who looks after this customer"),
+  birthdays,
   isCommissioned: z.boolean(),
-  isActive: z.boolean().describe("Set by the system: last invoice less than 6 months ago"),
-  isDormant: z.boolean().describe("Set by the system: last invoice over 18 months ago"),
+  isActive: z.boolean().describe("Set by the system: last invoice within a year"),
   lastInvoiceDate: z.date().nullable().describe("Set by the system"),
   totalInvoices: z.number().int().describe("Set by the system"),
   notes: z.string().nullable(),
@@ -58,7 +73,6 @@ export const customerRow = customer.pick({
   district: true,
   isCommissioned: true,
   isActive: true,
-  isDormant: true,
   totalInvoices: true,
   isDeleted: true,
 })
@@ -86,7 +100,7 @@ export const listCustomersQuery = pageQuery.extend({
 
 const phone = z.string().trim().regex(/^\+?\d{7,15}$/, "Must be a phone number like +94771234567, with no spaces")
 
-// Fields a client may send. isActive, isDormant, lastInvoiceDate and totalInvoices are set by the system from invoices,
+// Fields a client may send. isActive, lastInvoiceDate and totalInvoices are set by the system from invoices,
 // so they aren't here: zod drops them from a request.
 const customerFields = z.object({
   code: z.string().trim().min(1).max(64),
@@ -100,12 +114,15 @@ const customerFields = z.object({
   city: z.string().trim().min(1).max(100).nullable(),
   district: z.string().trim().min(1).max(100).nullable(),
   province: z.string().trim().min(1).max(100).nullable(),
-  country: countryCode,
+  country: countryCode.nullable(),
   contactPerson: z.string().trim().min(1).max(200).nullable(),
   contactPhones: z.array(phone).max(10),
   vatNumber: z.string().trim().regex(/^\d{9}-\d{4}$/, "Must be a VAT number like 109860522-7000").nullable(),
   tinNumber: z.string().trim().regex(/^\d{9}$/, "Must be a TIN number like 109860522").nullable(),
   pvNumber: z.string().trim().regex(/^PV-\d+$/, "Must be a PV number like PV-00300617").nullable(),
+  seaRegistrationNumber: z.string().trim().min(1).max(100).nullable(),
+  salesPersonId: userId.nullable().describe("One of GET /customers/sales-persons"),
+  birthdays,
   isCommissioned: z.boolean(),
   notes: z.string().trim().min(1).max(2000).nullable(),
 })
@@ -119,11 +136,15 @@ export const createCustomerBody = customerFields.extend({
   city: customerFields.shape.city.default(null),
   district: customerFields.shape.district.default(null),
   province: customerFields.shape.province.default(null),
+  country: customerFields.shape.country.default(null),
   contactPerson: customerFields.shape.contactPerson.default(null),
   contactPhones: customerFields.shape.contactPhones.default([]),
   vatNumber: customerFields.shape.vatNumber.default(null),
   tinNumber: customerFields.shape.tinNumber.default(null),
   pvNumber: customerFields.shape.pvNumber.default(null),
+  seaRegistrationNumber: customerFields.shape.seaRegistrationNumber.default(null),
+  salesPersonId: customerFields.shape.salesPersonId.default(null),
+  birthdays: customerFields.shape.birthdays.default([]),
   isCommissioned: customerFields.shape.isCommissioned.default(false),
   notes: customerFields.shape.notes.default(null),
 })

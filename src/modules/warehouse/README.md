@@ -21,6 +21,8 @@
   `returnIssued`, `adjust`, `unissue`, `reserve`, `unreserve`, `reserveForInvoice`, `unreserveForInvoice`, `send`,
   `receiveTransfer`, `receiveForInvoice`). Each one writes a `StockMovement` and refuses any figure below zero
   (`409 NOT_ENOUGH_STOCK`). It writes `StockLevel` before `Product`; the product update sends the live `stock` event.
+- The old-data import uses the same rules with no user: `importStock` puts old stock on hand, then `commitImported`
+  holds the goods of open deliveries and of repairs in progress.
 - `GET /stock/check` lists any product whose figures don't add up. It should always be empty.
 - A serial unit is a record of one piece of stock, never a stock figure.
 
@@ -31,6 +33,7 @@
 | GRN delivery saved | procurement/goods-received-notes | `receive`: on hand up |
 | Invoice finalized | sales/invoices | `commit`: available down, committed up |
 | Invoice cancelled | sales/invoices | `release` (not issued yet) or `returnIssued` (issued) |
+| Credit note approved (goods returned) | sales/credit-notes | `returnIssued` into the warehouse picked: on hand up |
 | Delivery note issued | sales/delivery-notes | `issue`: on hand and committed down |
 | Stock adjustment | master-data/products | `adjust`: on hand up or down |
 | Repair parts held / completed / reopened | after-sales/repairs | `commit` / `issue` / `unissue` |

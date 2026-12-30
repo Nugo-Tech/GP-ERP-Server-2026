@@ -28,7 +28,7 @@ const toSettings = ({ currency, country, timezone, vatRate, vatMethod, afterSale
 
 /**
  * Company-wide settings. Use anywhere:  const { currency, timezone } = await getSettings()
- * Cached in Redis and dropped on any change to the Setting table. The row is created from .env defaults on first use.
+ * Cached and dropped on any change to the Setting table. The row is created from .env defaults on first use.
  */
 export function getSettings(): Promise<Settings> {
   // The key names the cached shape: a release that changes Settings raises it, so a copy cached before is never read.

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { stockChangeOf } from "../products.rules.js"
+import { assertFractionsAllowed, stockChangeOf } from "../products.rules.js"
 import { createProductBody, stockAdjustmentBody, stockAdjustmentChange, updateProductBody } from "../products.schema.js"
 
 const required = { sku: "A", title: "A", categoryId: "CAT0001", warrantyMonths: 12, trackingType: "quantity" }
@@ -27,7 +27,11 @@ describe("product bodies", () => {
 })
 
 describe("stock adjustment body", () => {
-  it("takes a signed whole quantity and a reason", () => {
+  it("takes a fraction of a unit; the product decides whether it may have one", () => {
+    expect(stockAdjustmentBody.parse({ warehouseId: 1, quantity: -1.25, reason: "Count" })).toMatchObject({ quantity: -1.25 })
+  })
+
+  it("takes a signed quantity and a reason", () => {
     expect(stockAdjustmentBody.parse({ warehouseId: 1, quantity: -3, reason: " Count " })).toEqual({ warehouseId: 1, quantity: -3, reason: "Count" })
   })
 
@@ -42,7 +46,7 @@ describe("stock adjustment body", () => {
   it.each([
     ["no warehouse", { quantity: 1, reason: "Count" }],
     ["0", { warehouseId: 1, quantity: 0, reason: "Count" }],
-    ["a fraction", { quantity: 1.5, reason: "Count" }],
+    ["more than 2 decimals", { warehouseId: 1, quantity: 1.505, reason: "Count" }],
     ["no reason", { quantity: 1, reason: " " }],
     ["nothing to change", { reason: "Count" }],
     ["two changes at once", { reason: "Count", quantity: 1, remove: [1] }],
@@ -57,6 +61,14 @@ describe("stock adjustment change", () => {
     expect(stockAdjustmentChange.parse({ quantity: 2 })).toEqual({ quantity: 2 })
     expect(stockAdjustmentChange.safeParse({ quantity: 2, remove: [1] }).success).toBe(false)
     expect(stockAdjustmentChange.safeParse({}).success).toBe(false)
+  })
+})
+
+describe("sold in fractions", () => {
+  it("is only for a product counted by quantity", () => {
+    expect(() => assertFractionsAllowed({ trackingType: "quantity", soldInFractions: true })).not.toThrow()
+    expect(() => assertFractionsAllowed({ trackingType: "serial", soldInFractions: false })).not.toThrow()
+    expect(() => assertFractionsAllowed({ trackingType: "serial", soldInFractions: true })).toThrow("counted by quantity")
   })
 })
 

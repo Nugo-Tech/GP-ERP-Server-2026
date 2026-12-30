@@ -24,6 +24,8 @@ let otherCustomerId: string
 let invoiceId: number // finalized, to customerId by user: unitId was sold on it
 let unitId: number
 let stockUnitId: number // never sold
+let importedInvoiceId: number // the same customer's imported warranty invoice, its claim only as text: importedUnitId was given on it
+let importedUnitId: number
 const troubleshootIds: number[] = []
 const stamp = Date.now()
 const serial = `TEST-TS-${stamp}`
@@ -65,13 +67,31 @@ beforeAll(async () => {
     })
   ).id
   unitId = (await db.serialItem.create({ data: { productId, serialNumber: serial, status: "sold", invoiceId } })).id
+  importedInvoiceId = (
+    await db.invoice.create({
+      data: {
+        draftNumber: `TEST-TS-${stamp}-I-draft`,
+        invoiceNumber: `TEST-TS-${stamp}-I`,
+        status: "finalized",
+        finalizedAt: new Date(),
+        type: "warranty",
+        isImported: true,
+        troubleshootId: "TS-1",
+        customerId,
+        salesManagerId: user.id,
+        dueDate: new Date(),
+        branchId,
+      },
+    })
+  ).id
+  importedUnitId = (await db.serialItem.create({ data: { productId, serialNumber: `${serial}-IMPORTED`, status: "sold", invoiceId: importedInvoiceId } })).id
   stockUnitId = (await db.serialItem.create({ data: { productId, serialNumber: `${serial}-STOCK`, warehouseId: await mainWarehouseId() } })).id
 })
 
 afterAll(async () => {
   await db.troubleshootEvent.deleteMany({ where: { troubleshootId: { in: troubleshootIds } } })
   await db.troubleshoot.deleteMany({ where: { id: { in: troubleshootIds } } })
-  await db.serialItem.deleteMany({ where: { id: { in: [unitId, stockUnitId] } } })
+  await db.serialItem.deleteMany({ where: { id: { in: [unitId, stockUnitId, importedUnitId] } } })
   const orders = await db.salesOrder.findMany({ where: { invoices: { some: { customerId } } }, select: { id: true } })
   await db.invoice.deleteMany({ where: { customerId } })
   await db.salesOrder.deleteMany({ where: { id: { in: orders.map((order) => order.id) } } })
@@ -211,5 +231,18 @@ describe("a troubleshoot's life", () => {
     ])
     expect((await call("POST", `/${id}/cancel`, { reason: "Again" })).json().error.code).toBe("TROUBLESHOOT_STATUS")
     expect((await create({ customerId, oldInvoiceId: invoiceId, serialNumber: serial })).statusCode).toBe(201)
+  })
+})
+
+describe("a unit given on an imported warranty invoice", () => {
+  it("is found by its serial, on an invoice with neither a sales order nor a claim", async () => {
+    const res = await app.inject({ url: `/api/v1/invoices/find?reference=${serial}-IMPORTED`, headers: { cookie: user.cookie } })
+    expect(res.json()).toMatchObject({ total: 1, invoices: [{ id: importedInvoiceId, type: "warranty", isImported: true, salesOrder: null, warrantyClaim: null }] })
+  })
+
+  it("can be claimed", async () => {
+    const res = await create({ customerId, oldInvoiceId: importedInvoiceId, serialNumber: `${serial}-IMPORTED` })
+    expect(res.statusCode).toBe(201)
+    expect(res.json()).toMatchObject({ serialItemId: importedUnitId, oldInvoiceNumber: `TEST-TS-${stamp}-I`, productId })
   })
 })

@@ -29,14 +29,17 @@ The row Prisma returns from `create` already contains them, so the API response 
 
 | Column | Set by | Meaning |
 |---|---|---|
-| `Customer.isActive` | invoices / a schedule (not built yet) | last invoice less than 6 months ago (default `true`) |
-| `Customer.isDormant` | invoices / a schedule (not built yet) | last invoice over 18 months ago (default `false`) |
+| `Customer.isActive` | invoices / a schedule (not built yet) | last invoice within a year (default `true`) |
+| `Customer.isDormant` | nothing | not used: a customer is only active or inactive (default `false`) |
 | `Customer.lastInvoiceDate` | invoices (not built yet) | `NULL` until the first invoice |
 | `Customer.totalInvoices` | invoices (not built yet) | `0` until the first invoice |
 | `Role.isSystem` | migration `20261103150000_system_role` and the seed | `true` only on Super Admin ([automatic.md](automatic.md#permissions)) |
 | `Role.parentRoleId` | migration `20261109150000_role_hierarchy` for existing roles; then the role's creator | the managing role; `NULL` only on Super Admin |
 | `GoodsReceivedNoteDelivery.stockedAt` | the GRN service, when the delivery's goods go into stock (mark partially completed, or a delivery added after it) | `NULL` while only entered on a draft |
 | `DeliveryNote.cancelledBy`, `cancelledAt` | the delivery note service, when a draft note is cancelled (`POST /delivery-notes/:id/cancel`) | `NULL` unless cancelled; notes cancelled with their invoice before `20261222110100_sales_lifecycles_data` have none |
+| `Quotation.type`, `repairId`, `warrantyClaimId` | the quotation services | what it is for: `sales` (has `salesOrderId`), `service` (its repair), `warranty` (its claim). A CHECK keeps the four together; only an imported one may name no repair or claim |
+| `Quotation.confirmedAt` | the quotation services, with `confirmedById` | when its payment or credit was confirmed; kept when cancelled, cleared when undone. `NULL` on sales quotations confirmed before 2026-12-29 and imported ones |
+| `Quotation.isImported` | the old ERP import | from the old system (default `false`) |
 | `Invoice.quotationStatusBefore` | no longer written (cancelling an invoice never changes its quotation) | the value older invoices were given; kept as history |
 | `GoodsReceivedNoteItem.receivedQuantity` | the GRN service, after every delivery change | the line's deliveries added up; above `orderedQuantity` only with `excessReason` |
 
@@ -101,6 +104,14 @@ zod removes every key a request schema doesn't list. The create and update schem
   the database: in the database, `Role.isSystem`, `Role.branchCode` and `Role.parentRoleId` sit after them because they were added to a table with data; so do the GRN columns added by `20261222100000_procurement_lifecycles`.
 - **Time:** `@db.Timestamptz(3)`, stored in UTC. The frontend shows it in the company timezone (`Setting.timezone`).
 - **Money:** `Decimal @db.Decimal(14, 2)`, sent as a JSON number through `money` from `#http/fields.js`.
+- **Quantities:** `Decimal @db.Decimal(12, 2)`, with `quantity` (response), `quantityInput` (above 0) and
+  `quantityOrNoneInput` (0 or more) from `#http/fields.js`: a JSON number with at most 2 decimals. Only a product with
+  `Product.soldInFractions` may have decimals ("Sold in fractions" on the product form, for products counted by quantity);
+  `assertQuantityFits` (`#money/quantities.js`) refuses them for any other, wherever a quantity enters and in every
+  stock movement. The tick can't be taken off while the product has a part of a unit in stock (409
+  `PRODUCT_HAS_FRACTIONS`). Add with `sumQuantities`, compare with `.gt()`, `.lt()`, `.eq()`, `.isZero()`: JavaScript's
+  `<` and `===` compile on a Decimal and give wrong answers. A serial unit is one whole unit; accessories
+  (`ProductAccessory.quantity`) are whole numbers.
 - **`passwordHash` is never loaded** unless a query asks for it (`omit: { passwordHash: false }`), set globally in
   `src/platform/core/db.ts`.
 - **Errors from Prisma** become HTTP errors on their own: unique value taken (P2002) → 409, foreign key broken

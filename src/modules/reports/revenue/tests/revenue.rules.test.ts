@@ -121,6 +121,22 @@ describe("splitRevenue", () => {
     expect(text(total.net.total)).toEqual({ invoices: 2, net: "500.00", vat: "90.00", gross: "590.00" })
   })
 
+  it("a credit note is a minus in its own month, in its invoice's kind, and never takes an invoice off the count", () => {
+    const { months, total } = splitRevenue([
+      row("sales", "1000.00", "180.00", { month: "2026-11", invoices: 2 }),
+      row("sales", "100.00", "18.00", { month: "2026-12", side: "credited", invoices: 1 }),
+      row("service", "50.00", "9.00", { month: "2026-12", side: "credited" }),
+      row("service", "80.00", "14.40", { month: "2026-12", side: "credited", partsInvoices: 1, partsNet: d("80.00"), partsVat: d("14.40"), partsGross: d("94.40") }),
+    ])
+    const [november, december] = months
+    expect(november && text(november.net.sales)).toEqual({ invoices: 2, net: "1000.00", vat: "180.00", gross: "1180.00" })
+    expect(december && text(december.credited.total)).toEqual({ invoices: 3, net: "230.00", vat: "41.40", gross: "271.40" })
+    expect(december && text(december.net.sales)).toEqual({ invoices: 0, net: "-100.00", vat: "-18.00", gross: "-118.00" })
+    expect(december && text(december.net.repairParts)).toEqual({ invoices: 0, net: "-80.00", vat: "-14.40", gross: "-94.40" })
+    expect(december && text(december.net.repairCharges)).toEqual({ invoices: 0, net: "-50.00", vat: "-9.00", gross: "-59.00" })
+    expect(text(total.net.total)).toEqual({ invoices: 2, net: "770.00", vat: "138.60", gross: "908.60" })
+  })
+
   it("an invoice invoiced and cancelled in one month makes that month zero, in every kind", () => {
     const service = { partsInvoices: 1, partsNet: d("1000.00"), partsVat: d("180.00"), partsGross: d("1180.00") }
     const rows = [row("sales", "12345.67", "2222.22"), row("service", "8474.58", "1525.42", service), row("warranty", "1000.00", "0.00")]

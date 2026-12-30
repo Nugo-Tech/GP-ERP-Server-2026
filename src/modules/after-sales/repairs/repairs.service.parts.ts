@@ -91,7 +91,7 @@ export async function useParts(tx: Tx, repair: RepairRef, actor: Actor) {
   await moveUnits(tx, ids, { to: "usedForRepair", warehouseId: null, remarks: `Used on ${repair.repairNumber}` }, actor)
   for (const part of parts) {
     const scanned = picks.filter((pick) => pick.productId === part.productId).length
-    await assertStockWithoutSerialCovers(tx, part.productId, part.quantity - scanned)
+    await assertStockWithoutSerialCovers(tx, part.productId, part.quantity.sub(scanned))
   }
 }
 
@@ -181,13 +181,13 @@ async function scanNewSerial(tx: Tx, repair: RepairRef, parts: readonly Part[], 
 
 async function assertPartHasRoom(tx: Tx, repairId: number, part: Part) {
   const scanned = await tx.repairSerialItem.count({ where: { repairId, productId: part.productId, ...livePick } })
-  if (scanned >= part.quantity) throw new SerialNotAvailableError(`All ${part.quantity} of ${part.product.sku} are scanned`)
+  if (part.quantity.sub(scanned).lt(1)) throw new SerialNotAvailableError(`All ${part.quantity} of ${part.product.sku} are scanned`)
 }
 
 // ─── Helpers ───
 
 /** The parts' changes per warehouse they come from. */
-function byWarehouse(parts: readonly { productId: string; warehouseId: number; quantity: number }[]) {
+function byWarehouse(parts: readonly { productId: string; warehouseId: number; quantity: Prisma.Decimal }[]) {
   const groups = new Map<number, StockChange[]>()
   for (const part of parts) {
     groups.set(part.warehouseId, [...(groups.get(part.warehouseId) ?? []), { productId: part.productId, quantity: part.quantity }])

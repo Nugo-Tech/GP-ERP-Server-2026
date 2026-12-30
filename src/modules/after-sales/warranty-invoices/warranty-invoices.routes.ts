@@ -35,7 +35,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
     "/",
     {
       schema: { querystring: listWarrantyInvoicesQuery, response: { 200: warrantyInvoicePage } },
-      config: { permission: "WARRANTY_INVOICES.VIEW", cache: ["Invoice", "Customer", "Troubleshoot", "User"] },
+      config: { permission: "WARRANTY_INVOICES.VIEW", cache: ["Invoice", "Quotation", "Customer", "Troubleshoot", "User"] },
     },
     (req) => listWarrantyInvoices(req.query),
   )
@@ -61,6 +61,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
           "Invoice",
           "InvoiceItem",
           "InvoiceSerialItem",
+          "Quotation",
           "SerialItem",
           "SerialItemAccessory",
           "Accessory",
@@ -88,7 +89,10 @@ const routes: FastifyPluginAsyncZod = async (app) => {
           "hasn't ended, full a product with a warranty, other and none a reason; 409 `INSUFFICIENT_STOCK`). The fee is " +
           "the claim's unless `fee` is sent, with VAT unless `addVat` is false; another fee or no VAT needs " +
           "`WARRANTY_INVOICES.CHANGE_FEE` (403). The customer is a GP claim's own; a non-GP " +
-          "claim needs `customerId`. Also saves the claim's two ticks.",
+          "claim needs `customerId`. Also saves the claim's two ticks. With `quotationId` the customer, fee and VAT are the " +
+          "quotation's to the cent, `lines` its products and quantities (400 otherwise), and it starts confirmed as the quotation " +
+          "was (409 `QUOTATION_STATUS` when one with a fee isn't confirmed; 400 when `paymentMethod` doesn't fit); the quotation " +
+          "becomes invoiceCreated. Without it the claim can't have an open quotation (409 `QUOTATION_OPEN`).",
       },
       config: { permission: "WARRANTY_INVOICES.CREATE" },
     },
@@ -106,7 +110,8 @@ const routes: FastifyPluginAsyncZod = async (app) => {
           "Drafts only (409 `WARRANTY_INVOICE_STATUS`; a confirmed one is undone first). Sending `lines` replaces every " +
           "line (scanned units beyond the new lines are taken off); sending `fee` or `addVat` prices the fee again with " +
           "the current VAT rate. Changing the fee or its VAT needs `WARRANTY_INVOICES.CHANGE_FEE` (403); sending the " +
-          "ones it has isn't a change.",
+          "ones it has isn't a change. One made from a quotation keeps its customer, products, quantities, fee and VAT (409 " +
+          "`QUOTED_INVOICE`): only its lines' warranties change.",
       },
       config: { permission: "WARRANTY_INVOICES.EDIT" },
     },

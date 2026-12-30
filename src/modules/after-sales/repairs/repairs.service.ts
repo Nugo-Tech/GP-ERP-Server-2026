@@ -2,6 +2,7 @@ import type { Prisma, TrackingType } from "#generated/prisma/client.js"
 import { db } from "#core/db.js"
 import { BadRequestError, ForbiddenError, NotFoundError } from "#http/errors.js"
 import { paginate, searchWords } from "#http/pagination.js"
+import { NO_QUANTITY, assertQuantityFits } from "#money/quantities.js"
 import type { Actor } from "#security/auth.plugin.js"
 import type { PermissionKey } from "#security/permissions.js"
 import { dropdownUsers, isDropdownUser } from "#modules/admin/dropdowns/dropdowns.service.js"
@@ -78,6 +79,11 @@ const detailInclude = {
   },
   picks: { where: livePick, orderBy: { id: "asc" }, select: { productId: true, serialItem: { select: { id: true, serialNumber: true } } } },
   completer: person,
+  quotations: {
+    where: { isDeleted: false },
+    orderBy: { id: "desc" },
+    select: { id: true, quotationNumber: true, status: true, grandTotal: true },
+  },
   invoices: {
     where: { isDeleted: false },
     orderBy: { id: "desc" },
@@ -295,8 +301,8 @@ async function assertTechnician(userId: string) {
   }
 }
 
-/** 403 when the change makes a non-GP repair free and the user may not (REPAIRS.NO_CHARGE). */
-function assertChargeAllowed(makingFree: boolean, granted: readonly PermissionKey[]) {
+/** 403 when the change makes a non-GP repair free and the user may not (REPAIRS.NO_CHARGE). Also for its quotation. */
+export function assertChargeAllowed(makingFree: boolean, granted: readonly PermissionKey[]) {
   if (makingFree && !granted.includes("REPAIRS.NO_CHARGE")) {
     throw new ForbiddenError("REPAIRS.NO_CHARGE", "You may not repair a non-GP item for no charge: enter the service charge, or ask someone who may")
   }
@@ -353,18 +359,19 @@ async function partRows(tx: Tx, repairId: number, parts: readonly PartLine[], be
 async function assertPartsAvailable(tx: Tx, parts: readonly PartLine[], before: readonly PartLine[]) {
   const changed = parts.filter((part) => {
     const was = before.find((line) => line.productId === part.productId)
-    return !was || part.quantity > was.quantity || part.warehouseId !== was.warehouseId
+    return !was || part.quantity.gt(was.quantity) || part.warehouseId !== was.warehouseId
   })
   if (changed.length === 0) return
-  const products = await tx.product.findMany({ where: { id: { in: changed.map((part) => part.productId) } }, select: { id: true, sku: true, isDeleted: true } })
+  const products = await tx.product.findMany({ where: { id: { in: changed.map((part) => part.productId) } }, select: { id: true, sku: true, soldInFractions: true, isDeleted: true } })
   const shortfalls: StockShortfall[] = []
   for (const part of changed) {
     const product = products.find((row) => row.id === part.productId)
     if (!product || product.isDeleted) throw new BadRequestError(`Product ${part.productId} doesn't exist or is deleted`)
+    assertQuantityFits(product, part.quantity)
     const warehouse = await pickedWarehouse(tx, part.warehouseId)
     const level = await tx.stockLevel.findUnique({ where: { productId_warehouseId: { productId: part.productId, warehouseId: part.warehouseId } } })
-    const free = (level?.onHand ?? 0) - (level?.reserved ?? 0)
-    if (free < part.quantity) shortfalls.push({ productId: part.productId, sku: product.sku, figure: `free in ${warehouse.name}`, has: free, needed: part.quantity })
+    const free = level ? level.onHand.sub(level.reserved) : NO_QUANTITY
+    if (free.lt(part.quantity)) shortfalls.push({ productId: part.productId, sku: product.sku, figure: `free in ${warehouse.name}`, has: free.toNumber(), needed: part.quantity.toNumber() })
   }
   if (shortfalls.length > 0) throw new NotEnoughStockError(shortfalls)
 }

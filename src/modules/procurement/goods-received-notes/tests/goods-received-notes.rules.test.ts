@@ -1,11 +1,31 @@
 import { describe, expect, it } from "vitest"
-import { lineBalance, stockToFollow } from "../goods-received-notes.rules.js"
+import { Prisma } from "#generated/prisma/client.js"
+import { lineBalance, statusAfterEdit, stockToFollow } from "../goods-received-notes.rules.js"
 
 describe("lineBalance", () => {
+  const balance = (ordered: number, received: number) => lineBalance(new Prisma.Decimal(ordered), new Prisma.Decimal(received))
+
   it("shows short, excess or neither", () => {
-    expect(lineBalance(10, 7)).toEqual({ shortQuantity: 3, excessQuantity: 0 })
-    expect(lineBalance(10, 12)).toEqual({ shortQuantity: 0, excessQuantity: 2 })
-    expect(lineBalance(10, 10)).toEqual({ shortQuantity: 0, excessQuantity: 0 })
+    expect(balance(10, 7)).toEqual({ shortQuantity: 3, excessQuantity: 0 })
+    expect(balance(10, 12)).toEqual({ shortQuantity: 0, excessQuantity: 2 })
+    expect(balance(10, 10)).toEqual({ shortQuantity: 0, excessQuantity: 0 })
+    expect(balance(1.5, 1.2)).toEqual({ shortQuantity: 0.3, excessQuantity: 0 })
+  })
+})
+
+describe("statusAfterEdit", () => {
+  it.each(["pending", "approved"] as const)("takes a %s GRN back to draft only when its goods changed", (status) => {
+    expect(statusAfterEdit(status, true)).toBe("draft")
+    expect(statusAfterEdit(status, false)).toBe(status)
+  })
+
+  it("makes a rejected GRN a draft with any edit", () => {
+    expect(statusAfterEdit("rejected", false)).toBe("draft")
+  })
+
+  it("keeps a draft, and a GRN with goods in stock needs no second approval", () => {
+    expect(statusAfterEdit("draft", true)).toBe("draft")
+    expect(statusAfterEdit("partiallyCompleted", true)).toBe("partiallyCompleted")
   })
 })
 

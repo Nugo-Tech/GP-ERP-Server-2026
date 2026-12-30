@@ -1,5 +1,5 @@
 import { z } from "zod"
-import { dateOnly } from "#http/fields.js"
+import { dateOnly, quantity, quantityInput } from "#http/fields.js"
 import { pageQuery, pageResult, documentListLimit, onlySearchesAbove100, searchText } from "#http/pagination.js"
 import { approvalList } from "#modules/admin/approvals/approvals.schema.js"
 import { purchaseOrderStatus } from "#modules/procurement/purchase-orders/purchase-orders.schema.js"
@@ -27,8 +27,8 @@ export const internalRequisitionItem = z.object({
   lineNo: z.number().int(),
   productId: z.string(),
   product: z.object({ sku: z.string(), title: z.string(), imageUrl: z.string().nullable() }),
-  quantity: z.number().int().describe("The order quantity"),
-  stockInHand: z.number().int().describe("Product stock in hand when the line was saved (the old \"Available Qty\")"),
+  quantity: quantity.describe("The order quantity"),
+  stockInHand: quantity.describe("Product stock in hand when the line was saved (the old \"Available Qty\")"),
 })
 
 // A list row: the IR without its lines.
@@ -102,7 +102,7 @@ export const listInternalRequisitionsQuery = pageQuery.extend({
 
 export const internalRequisitionItemInput = z.object({
   productId,
-  quantity: z.number().int().min(1).max(1_000_000),
+  quantity: quantityInput,
 })
 
 const internalRequisitionFields = z.object({

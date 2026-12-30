@@ -128,13 +128,16 @@ async function create(items: object[], from = mainId, to = replacementId) {
 async function figures(id = productId) {
   const product = await db.product.findUniqueOrThrow({ where: { id }, select: { stockAvailable: true, stockCommitted: true, stockInTransit: true } })
   const levels = await db.stockLevel.findMany({ where: { productId: id }, select: { warehouseId: true, onHand: true, reserved: true } })
-  const at = (warehouseId: number) => levels.find((level) => level.warehouseId === warehouseId) ?? { onHand: 0, reserved: 0 }
+  const at = (warehouseId: number) => {
+    const level = levels.find((one) => one.warehouseId === warehouseId)
+    return { onHand: Number(level?.onHand ?? 0), reserved: Number(level?.reserved ?? 0) }
+  }
   return {
-    available: product.stockAvailable,
-    committed: product.stockCommitted,
-    inTransit: product.stockInTransit,
-    main: { onHand: at(mainId).onHand, reserved: at(mainId).reserved },
-    replacement: { onHand: at(replacementId).onHand, reserved: at(replacementId).reserved },
+    available: product.stockAvailable.toNumber(),
+    committed: product.stockCommitted.toNumber(),
+    inTransit: product.stockInTransit.toNumber(),
+    main: at(mainId),
+    replacement: at(replacementId),
   }
 }
 

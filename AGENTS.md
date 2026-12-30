@@ -112,7 +112,7 @@ The company's data was lost once by an agent's delete. It must never happen agai
 ## Stack
 
 Node 24 · TypeScript (strict, ESM) · Fastify 5 · zod 4 (`fastify-type-provider-zod`) · Prisma 7 (`@prisma/adapter-pg`)
-· PostgreSQL · Redis (ioredis) · pino · Vitest. Package manager: **npm**.
+· PostgreSQL (also the cache) · pino · Vitest. Package manager: **npm**.
 
 ## Commands
 
@@ -120,7 +120,7 @@ Node 24 · TypeScript (strict, ESM) · Fastify 5 · zod 4 (`fastify-type-provide
 npm run dev          # http://localhost:3000, docs at /docs, debugger on 9229
 npm run typecheck    # tsc
 npm run lint         # eslint, which also enforces the layering and import rules
-npm test             # unit tests, no DB/Redis needed
+npm test             # unit tests, no DB needed
 npm run build        # clean dist/ + compile
 npm run db:migrate -- --name <name>   # new migration from schema.prisma + cache triggers + generate
 ```
@@ -132,7 +132,7 @@ Run TypeScript entry points with `tsx --conditions=development` (needed for the 
 ```
 src/server.ts · app.ts       entry point · app setup (every module mounted under /api/v1)
 src/config/env.ts            every env var, validated with zod
-src/platform/                how the app works: core (db, redis, logger) · cache · http · security · money
+src/platform/                how the app works: core (db, cache-db, logger) · cache · http · security · money
 src/modules/<area>/<name>/   what the app does, grouped by area (src/modules/README.md):
                              master-data · sales · procurement · warehouse · after-sales · admin · system · reports
   <name>.routes.ts · .schema.ts · .service.ts · .rules.ts · .errors.ts · .events.ts · tests/
@@ -212,6 +212,8 @@ Report each item as done or not done. A feature isn't finished until all of them
   branches or users. Read with any session; `WAREHOUSES.*` (any admin may give them) for the Admin card and changes.
   A warehouse holding stock or units, or one an open stock transfer goes from or to, can't be deleted. Nor can a
   product holding stock (on hand anywhere, or in transit): `409 PRODUCT_HAS_STOCK`, adjust it to 0 first.
+- **Quantities** are Decimals with up to 2 decimals, whole numbers unless the product is `soldInFractions`
+  (`docs/database.md` → Quantities). Never compare or add them with JavaScript's operators.
 - **Stock** (`modules/warehouse/stock`, `docs/plans/warehouses.md` §3): a product has `stockAvailable` (can still be sold),
   `stockCommitted` (sold on a finalized invoice, not yet issued) and `stockInTransit` (sent on a stock transfer, not
   yet received); per warehouse `StockLevel.onHand` and `reserved` (on transfers, not yet sent). Only the stock module's
@@ -245,7 +247,7 @@ Every request that isn't `public` goes through the same steps, whichever client 
 
 ```
 readCredential(request)       cookie today; later also "Authorization: Bearer"  (only this knows how a client signs in)
-  → sessions.touch(id)        Redis copy, else the Session table; sliding expiry; revocable
+  → sessions.touch(id)        the Session table; sliding expiry; revocable
   → getCurrentUser(userId)    user + role permissions, cached, cleared on any change to User/Role/Permission
   → permission check          config: { permission } on the route → 403
   → req.user, actorOf(req)    { id, sessionId, branchId }: what services receive for audit fields and a new document's branch
@@ -276,7 +278,7 @@ any write ──commit──▶ Postgres trigger: pg_notify('<channel>', JSON)
 ## Not built yet (the layout is ready for them)
 
 - **Mobile API:** accept `Authorization: Bearer <session id>` in `auth.plugin.ts` → `readCredential()`; same routes.
-- **Background jobs:** `platform/jobs/` (a queue on the existing Redis) and `src/worker.ts`, registering each module's
+- **Background jobs:** `platform/jobs/` (a queue in Postgres) and `src/worker.ts`, registering each module's
   `<name>.jobs.ts`; jobs call module services like routes do.
 - **Outside systems** (social media, push): one adapter per provider in `src/integrations/`, behind an interface; webhooks
   are `public` routes checked by their signature.
@@ -298,8 +300,14 @@ Anything about stock, branches or numbering follows `docs/plans/warehouses.md` (
 **They are planned in `docs/plans/after-sales.md`** (repairs and warranty replacements, both repos; read its §0
 first). Until that plan's steps change it, the rest of this section holds.
 
-Repair received notes exist (`modules/after-sales/repair-received-notes`, steps 1 and 2: received, Confirm Repair; the `TECHNICIAN` dropdown; `RN` numbers), and so do repairs (`modules/after-sales/repairs`, step 3, server only: `RP` numbers, parts held and used through the stock module, serial units held with `RepairSerialItem`). The note is the head of its repair job (plan D20): cancel and reopen of the whole job are the note's routes, and every step is in `RepairJobEvent`. Finding the invoice an item was sold on: `GET /invoices/find`, `invoices.service.find.ts` (a screen that uses it adds its permission to `FIND_INVOICE_PERMISSIONS`). Repairs are invoiced by `modules/after-sales/repair-invoices` (step 5, D22): an `Invoice` of type `service` with `repairId` (no quotation, no sales order), its own routes, keys `REPAIR_INVOICES.*` and live event `repairInvoice`; it moves no stock, and finalizing it makes the job `issued`. The generic invoice routes leave repair invoices out or refuse them (`409 REPAIR_INVOICE`). Troubleshoots exist on the server (`modules/after-sales/troubleshoots`, step 7: `TS` numbers, the replacement email over SMTP, plan D23; optional and sent once, D28). After-sales guards (step 12, D27) are permission keys a service checks against what is changed: the route passes `req.user.permissions` as `granted` and the service throws `ForbiddenError(key, message)`; a new guard follows `makesFree` / `changesPrices` / `changesFee` (a rule in the module's rules file, a check in its service). Every claim is issued on a warranty invoice (`modules/after-sales/warranty-invoices`, step 9, D5, D24, D26): an `Invoice` of type `warranty` with `warrantyClaimId`, the replacement units at 0.00 with the warranty each gets, the fee as its charge; it moves stock like a sales invoice (`finalizeStock` / `cancelStock` in `invoices.service.stock.ts`) and its delivery note's issuing issues the claim. The generic invoice routes refuse it, `GET /invoices/:id` included (`409 WARRANTY_INVOICE`; a repair invoice `409 REPAIR_INVOICE`), so the client sends such links to the invoice's own page. Quotations and the invoices made from them (or with `INVOICES.CREATE_DIRECT`) are for sales only (plan step 11,
-D7; `20261209120000_quotations_sales_only`): a quotation has no type, charge or references, a sales invoice is `type
+Repair received notes exist (`modules/after-sales/repair-received-notes`, steps 1 and 2: received, Confirm Repair; the `TECHNICIAN` dropdown; `RN` numbers), and so do repairs (`modules/after-sales/repairs`, step 3, server only: `RP` numbers, parts held and used through the stock module, serial units held with `RepairSerialItem`). The note is the head of its repair job (plan D20): cancel and reopen of the whole job are the note's routes, and every step is in `RepairJobEvent`. Finding the invoice an item was sold on: `GET /invoices/find`, `invoices.service.find.ts` (a screen that uses it adds its permission to `FIND_INVOICE_PERMISSIONS`). Repairs are invoiced by `modules/after-sales/repair-invoices` (step 5, D22): an `Invoice` of type `service` with `repairId` (no sales order), its own routes, keys `REPAIR_INVOICES.*` and live event `repairInvoice`; it moves no stock, and finalizing it makes the job `issued`. The generic invoice routes leave repair invoices out or refuse them (`409 REPAIR_INVOICE`). Troubleshoots exist on the server (`modules/after-sales/troubleshoots`, step 7: `TS` numbers, the replacement email over SMTP, plan D23; optional and sent once, D28). After-sales guards (step 12, D27) are permission keys a service checks against what is changed: the route passes `req.user.permissions` as `granted` and the service throws `ForbiddenError(key, message)`; a new guard follows `makesFree` / `changesPrices` / `changesFee` (a rule in the module's rules file, a check in its service). Every claim is issued on a warranty invoice (`modules/after-sales/warranty-invoices`, step 9, D5, D24, D26): an `Invoice` of type `warranty` with `warrantyClaimId`, the replacement units at 0.00 with the warranty each gets, the fee as its charge; it moves stock like a sales invoice (`finalizeStock` / `cancelStock` in `invoices.service.stock.ts`) and its delivery note's issuing issues the claim. The generic invoice routes refuse it, `GET /invoices/:id` included (`409 WARRANTY_INVOICE`; a repair invoice `409 REPAIR_INVOICE`), so the client sends such links to the invoice's own page. Repairs and warranty claims can have a quotation before their invoice (`modules/after-sales/repair-quotations` and
+`warranty-quotations`, `docs/plans/after-sales-quotations.md`): `Quotation` rows of type `service` (`repairId`) or `warranty`
+(`warrantyClaimId`) without a sales order, keys `REPAIR_QUOTATIONS.*` and `WARRANTY_QUOTATIONS.*`, live events
+`repairQuotation` and `warrantyQuotation`. Their invoice made with `quotationId` copies the amounts and the confirmation; while
+one is open the job can't be cancelled or invoiced without it. The sales quotation routes, overview and report filter
+`type: "sales"`: any new query over `Quotation` must do the same or mean all three, and `salesOrder` is null on the others.
+Sales quotations and the invoices made from them (or with `INVOICES.CREATE_DIRECT`) are for sales only (plan step 11,
+D7): a sales quotation has its sales order and no charge or references, a sales invoice is `type
 sales` with no charge, and the CHECK "Invoice_sales_only_check" lets a service or warranty `Invoice` be only a repair's
 (`repairId`), a warranty claim's (`warrantyClaimId`) or an imported old one (`isImported`). The invoice's type fields
 (`repairReceiveNoteId`, `troubleshootId` as old-system text, the `oldInvoiceId` / `oldSerialItemId` links with their
@@ -315,6 +323,8 @@ verifier, then item issuer; "Delivered", dispatch date, delivery method and the 
   reset fields. Build update schemas from fields without defaults (see `products.schema.ts`).
 - `Prisma.<Model>GetPayload` ignores the global `omit` (`passwordHash`): wrap it in `Omit<…, "passwordHash">`.
 - Log in to `/docs` via `POST /api/v1/auth/login` before trying protected routes there (cookie auth).
-- The database session runs in `Asia/Colombo` and the Prisma pg adapter sends times without an offset, so a time the
-  app saves and one the database makes (`now()`, a trigger, a SQL migration) are 5:30 apart (`docs/known-issues.md`).
-  Never compare the two kinds; for "changed since" use database milliseconds, like `changedAtMs`.
+- The app's database session runs in UTC (`src/platform/core/db.ts`), because the Prisma pg adapter sends and reads times
+  without an offset. So `::date`, `CURRENT_DATE`, `date_trunc` and `to_char` on a time give the UTC day: for the company's
+  day write `AT TIME ZONE ${timezone}` (`getSettings()`). A connection of your own that goes through the adapter needs
+  the same setting. Rows saved before this read 5:30 early (`docs/known-issues.md`). For "changed since" use database
+  milliseconds, like `changedAtMs`.

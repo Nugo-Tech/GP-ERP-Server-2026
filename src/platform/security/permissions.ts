@@ -124,6 +124,14 @@ export const PERMISSIONS = {
     CONFIRM_DELIVERED: "Confirm issued delivery notes delivered",
     CANCEL: "Cancel draft delivery notes with a reason (the stock stays committed to the invoice)",
   },
+  CREDIT_NOTES: {
+    VIEW: "View credit notes",
+    CREATE: "Create credit notes on finalized invoices: goods returned, or an amount only",
+    EDIT: "Edit pending and rejected credit notes (editing a rejected one resubmits it)",
+    APPROVE: "Approve pending credit notes (the returned goods go back into stock and sales go down)",
+    REJECT: "Reject pending credit notes, with a reason",
+    CANCEL: "Cancel pending and rejected credit notes, with a reason",
+  },
   SALES_OVERVIEW: {
     VIEW: "View the sales overview: every sales order from quotation to delivery, with its documents' numbers, totals and stage",
   },
@@ -146,9 +154,11 @@ export const PERMISSIONS = {
   GOODS_RECEIVED_NOTES: {
     VIEW: "View goods received notes (GRNs)",
     CREATE: "Create a draft GRN from an approved purchase order or international internal requisition",
-    EDIT: "Enter and edit the deliveries of draft and partially completed GRNs (an edit of goods in stock moves the difference)",
+    EDIT: "Enter and edit the deliveries of GRNs not yet completed (an edit of goods in stock moves the difference), and submit a GRN for approval",
+    APPROVE: "Approve pending GRNs (their goods may then go into stock)",
+    REJECT: "Reject pending GRNs, with a reason",
     COMPLETE: "Mark GRNs partially completed or completed (puts the entered goods into stock)",
-    CANCEL: "Cancel draft GRNs, with a reason",
+    CANCEL: "Cancel GRNs with nothing in stock yet, with a reason",
     ADD_SERIALS: "Add the serial numbers of received serial-tracked goods",
   },
   STOCK_TRANSFERS: {
@@ -178,6 +188,16 @@ export const PERMISSIONS = {
     COMPLETE: "Complete repairs (their spare parts leave stock)",
     REOPEN: "Reopen completed repairs, with a reason (their spare parts come back, held for the repair)",
   },
+  REPAIR_QUOTATIONS: {
+    VIEW: "View repair quotations (what a repair will cost, before its invoice)",
+    CREATE: "Create the quotation of a repair (its spare parts and service charge)",
+    EDIT: "Edit active repair quotations: customer, dates, notes, terms, and update them to the repair's spare parts",
+    CHANGE_PRICES: "Change a repair quotation's part prices or service charge (from the product's price and the repair's charge)",
+    CONFIRM_PAYMENT: "Confirm payment for repair quotations",
+    CONFIRM_CREDIT: "Confirm credit for repair quotations",
+    UNDO_CONFIRMATION: "Undo a repair quotation's payment or credit confirmation (back to active)",
+    CANCEL: "Cancel repair quotations, with a reason",
+  },
   REPAIR_INVOICES: {
     VIEW: "View repair invoices (the invoices of completed repairs)",
     CREATE: "Create the invoice of a completed repair (a draft: its spare parts and service charge)",
@@ -199,6 +219,16 @@ export const PERMISSIONS = {
     SET_FEE: "Set or remove the fee the customer pays for a warranty claim",
     CANCEL: "Cancel troubleshoots, with a reason",
     DELETE: "Delete troubleshoots still in progress",
+  },
+  WARRANTY_QUOTATIONS: {
+    VIEW: "View warranty quotations (what a warranty replacement will cost, before its invoice)",
+    CREATE: "Create the quotation of a troubleshoot confirmed for replacement (the replacement units and the fee)",
+    EDIT: "Edit active warranty quotations: customer, dates, notes, terms, replacement units",
+    CHANGE_FEE: "Change or remove a warranty quotation's fee (the troubleshoot's), or whether VAT is added to it",
+    CONFIRM_PAYMENT: "Confirm payment for warranty quotations (only one with a fee)",
+    CONFIRM_CREDIT: "Confirm credit for warranty quotations (only one with a fee)",
+    UNDO_CONFIRMATION: "Undo a warranty quotation's payment or credit confirmation (back to active)",
+    CANCEL: "Cancel warranty quotations, with a reason",
   },
   WARRANTY_INVOICES: {
     VIEW: "View warranty invoices (the invoices that issue warranty replacements)",

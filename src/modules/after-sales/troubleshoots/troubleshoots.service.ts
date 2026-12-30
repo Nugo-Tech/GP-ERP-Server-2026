@@ -7,6 +7,7 @@ import type { PermissionKey } from "#security/permissions.js"
 import { nextDocumentNumber } from "#modules/system/numbers/numbers.service.js"
 import { assertReferencesFit, referenceNumbers } from "#modules/sales/quotations/quotations.service.references.js"
 import { findUnitId } from "#modules/after-sales/repair-received-notes/repair-received-notes.service.js"
+import { assertNoOpenQuotation } from "#modules/after-sales/repair-quotations/repair-quotations.service.invoice.js"
 import { getSettings } from "#modules/admin/settings/settings.service.js"
 import { faultyWarrantyEnd } from "#modules/after-sales/warranty-invoices/warranty-invoices.service.claims.js"
 import {
@@ -33,7 +34,8 @@ import { documentMadeWith } from "#http/requestKey.js"
 // Troubleshooting (TRSF). Saved in progress; Confirm Replacement (the manufacturer approved) makes it
 // replacementConfirmed; sending the customer the replacement email (D23, optional and once, D28) emailSent; its warranty
 // invoice (modules/after-sales/warranty-invoices, D5) makes it invoiced when finalized and issued when its delivery note is. Cancel, with a
-// reason, any time before it is invoiced, once it has no warranty invoice that isn't cancelled. A GP unit's serial that the system knows links its unit, which must
+// reason, any time before it is invoiced, once it has no warranty invoice that isn't cancelled and no open warranty
+// quotation (modules/after-sales/warranty-quotations). A GP unit's serial that the system knows links its unit, which must
 // have been sold to the customer on the linked invoice. Every step is written to its history. Locks: the troubleshoot,
 // then units.
 
@@ -50,6 +52,11 @@ const detailInclude = {
   confirmer: person,
   emailSender: person,
   canceller: person,
+  quotations: {
+    where: { isDeleted: false },
+    orderBy: { id: "desc" },
+    select: { id: true, quotationNumber: true, status: true, grandTotal: true },
+  },
   invoices: {
     where: { isDeleted: false },
     orderBy: { id: "desc" },
@@ -134,7 +141,8 @@ export async function createTroubleshoot({ reportedAt, serialNumber, productId, 
 }
 
 /**
- * Until the customer is emailed, and not while it has a warranty invoice that isn't cancelled. The customer rules are checked against the troubleshoot as it will be, and the faulty
+ * Until the customer is emailed, and not while it has a warranty invoice that isn't cancelled. Its customer and unit are
+ * what an open quotation was made for, so they don't change while it has one. The customer rules are checked against the troubleshoot as it will be, and the faulty
  * unit again whenever it or its owner changes.
  */
 export async function updateTroubleshoot(id: number, { reportedAt, serialNumber, productId, model, ...data }: UpdateTroubleshootBody, actor: Actor) {
@@ -158,6 +166,10 @@ export async function updateTroubleshoot(id: number, { reportedAt, serialNumber,
     if (Object.keys(problems).length > 0) throw new BadRequestError(Object.values(problems).join(". "), problems)
     const unitChanged = [data.isNonGp, data.customerId, data.oldInvoiceId, serialNumber, productId, model].some((value) => value !== undefined)
     const unit = unitChanged ? await faultyUnit(tx, merged, id) : {}
+    const after = { ...merged, ...unit }
+    if (unitChanged && QUOTED_FIELDS.some((field) => after[field] !== before[field])) {
+      await assertNoOpenQuotation(tx, { warrantyClaimId: id }, before.troubleshootNumber, "cancel the quotation to change the customer or the unit")
+    }
 
     await tx.troubleshoot.update({
       where: { id },
@@ -277,6 +289,7 @@ export async function setFee(id: number, fee: Prisma.Decimal | null, actor: Acto
     const troubleshoot = await lockTroubleshoot(tx, id)
     if (!allows("setFee", troubleshoot.status)) throw new TroubleshootStatusError(troubleshoot.troubleshootNumber, troubleshoot.status, "given a fee")
     await assertNoLiveInvoice(tx, troubleshoot, "change the fee on the invoice")
+    await assertNoOpenQuotation(tx, { warrantyClaimId: id }, troubleshoot.troubleshootNumber, "change the fee on the quotation")
     if (fee === null ? troubleshoot.fee === null : troubleshoot.fee?.equals(fee)) return
     await tx.troubleshoot.update({ where: { id }, data: { fee, modifiedBy: actor.id, modifiedAt: new Date() } })
     const detail = fee === null ? "No fee" : fee.toFixed(2)
@@ -291,6 +304,7 @@ export async function cancelTroubleshoot(id: number, reason: string, actor: Acto
     const troubleshoot = await lockTroubleshoot(tx, id)
     if (!allows("cancel", troubleshoot.status)) throw new TroubleshootStatusError(troubleshoot.troubleshootNumber, troubleshoot.status, "cancelled")
     await assertNoLiveInvoice(tx, troubleshoot, "cancel the invoice first")
+    await assertNoOpenQuotation(tx, { warrantyClaimId: id }, troubleshoot.troubleshootNumber, "cancel the quotation first")
     const now = new Date()
     await tx.troubleshoot.update({
       where: { id },
@@ -306,6 +320,7 @@ export async function deleteTroubleshoot(id: number, actor: Actor) {
   await db.$transaction(async (tx) => {
     const troubleshoot = await lockTroubleshoot(tx, id)
     if (!allows("delete", troubleshoot.status)) throw new TroubleshootStatusError(troubleshoot.troubleshootNumber, troubleshoot.status, "deleted")
+    await assertNoOpenQuotation(tx, { warrantyClaimId: id }, troubleshoot.troubleshootNumber, "cancel the quotation first")
     await tx.troubleshoot.update({ where: { id }, data: { isDeleted: true, modifiedBy: actor.id, modifiedAt: new Date() } })
   })
 }
@@ -313,6 +328,9 @@ export async function deleteTroubleshoot(id: number, actor: Actor) {
 // ─── Helpers ───
 
 type Tx = Prisma.TransactionClient
+
+// What an open quotation was made for: who it is given to and the unit it replaces.
+const QUOTED_FIELDS = ["isNonGp", "customerId", "oldInvoiceId", "serialNumber", "productId", "model"] as const
 
 interface HistoryEvent {
   troubleshootId: number

@@ -11,7 +11,7 @@ const ZERO = new Prisma.Decimal(0)
 export const roundMoney = (value: Prisma.Decimal) => value.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP)
 
 export interface LinePricing {
-  quantity: number
+  quantity: Prisma.Decimal | number
   unitPrice: Prisma.Decimal
   discountType: DiscountType
   discountValue: Prisma.Decimal

@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from "vitest"
 import { pino } from "pino"
 import { Cache } from "./cache.js"
-import { fakeRedis } from "#test/fake-redis.js"
+import { fakeCacheStore } from "#test/fake-cache-store.js"
 
 const setup = () => {
-  const redis = fakeRedis()
-  return { redis, cache: new Cache(redis, pino({ level: "silent" }), 60) }
+  const store = fakeCacheStore()
+  return { store, cache: new Cache(store, pino({ level: "silent" }), 60) }
 }
 
 describe("Cache", () => {
@@ -62,9 +62,9 @@ describe("Cache", () => {
     expect(load).toHaveBeenCalledTimes(1)
   })
 
-  it("falls back to the loader when Redis fails", async () => {
-    const { redis, cache } = setup()
-    redis.mget = async () => {
+  it("falls back to the loader when the store fails", async () => {
+    const { store, cache } = setup()
+    store.find = async () => {
       throw new Error("connection refused")
     }
 

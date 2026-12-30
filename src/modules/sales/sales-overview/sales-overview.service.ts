@@ -1,4 +1,4 @@
-import type { Prisma } from "#generated/prisma/client.js"
+import { Prisma } from "#generated/prisma/client.js"
 import { db } from "#core/db.js"
 import { NotFoundError } from "#http/errors.js"
 import { paginate } from "#http/pagination.js"
@@ -23,6 +23,11 @@ const invoiceInclude = {
   itemPreparer: party,
   // The latest only: the lifecycle reads it (a cancelled draft note may be followed by a new one).
   deliveryNotes: { orderBy: { id: "desc" }, take: 1, include: { itemVerifier: party, itemIssuer: party, deliveredBy: party } },
+  creditNotes: {
+    where: { isDeleted: false },
+    orderBy: { id: "asc" },
+    select: { id: true, creditNoteNumber: true, type: true, status: true, grandTotal: true, approvedAt: true },
+  },
 } satisfies Prisma.InvoiceInclude
 
 const quotationInclude = { customer, salesManager: party, creator: party, confirmedBy: party } satisfies Prisma.QuotationInclude
@@ -86,7 +91,7 @@ function documentsOf<Q extends SummaryRow["quotation"], I extends SummaryRow["in
 
 function toSummary(order: SummaryRow) {
   const { quotation, invoice, liveInvoice, leading, deliveryNote } = documentsOf(order)
-  // Quotations are for sales only; an imported old order's invoice may be a service or warranty one.
+  // A sales order's quotation is always a sale's; an imported old order's invoice may be a service or warranty one.
   const type = invoice?.type ?? "sales"
   const lifecycle = { type, quotation, invoices: order.invoices }
   const stage = salesStage(lifecycle)
@@ -103,10 +108,15 @@ function toSummary(order: SummaryRow) {
     amount: liveInvoice || !quotation
       ? { value: leading.grandTotal, source: "invoice" as const }
       : { value: quotation.grandTotal, source: "quotation" as const },
+    credited: creditedOn(liveInvoice?.creditNotes ?? []),
     stage,
     steps: salesSteps(lifecycle, stage),
   }
 }
+
+/** What approved credit notes take off the order's sales, as in the reports. */
+const creditedOn = (notes: SummaryRow["invoices"][number]["creditNotes"]) =>
+  Prisma.Decimal.sum(0, ...notes.filter((note) => note.status === "approved").map((note) => note.grandTotal))
 
 function toDetail(order: DetailRow) {
   const { leading, deliveryNote } = documentsOf(order)

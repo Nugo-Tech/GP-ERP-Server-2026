@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { Prisma } from "#generated/prisma/client.js"
 import { lineAmounts, serviceTotals } from "#money/lineAmounts.js"
-import { canFinalize, changesFee, lineWarranty, warrantyEnd, warrantyInvoiceTotals } from "../warranty-invoices.rules.js"
+import { changesFee, lineWarranty, warrantyEnd, warrantyInvoiceTotals } from "../warranty-invoices.rules.js"
 import { createWarrantyInvoiceBody, updateWarrantyInvoiceBody } from "../warranty-invoices.schema.js"
 
 const d = (value: number | string) => new Prisma.Decimal(value)
@@ -119,31 +119,12 @@ describe("changesFee (WARRANTY_INVOICES.CHANGE_FEE, D27)", () => {
   })
 })
 
-describe("canFinalize (D26)", () => {
-  it("a 0.00 invoice straight from its draft", () => {
-    expect(canFinalize("draft", d(0))).toBe(true)
-  })
-
-  it("one with a fee only once its payment or credit is confirmed", () => {
-    expect(canFinalize("draft", d("2950.59"))).toBe(false)
-    expect(canFinalize("paymentConfirmed", d("2950.59"))).toBe(true)
-    expect(canFinalize("creditConfirmed", d("2950.59"))).toBe(true)
-  })
-
-  it("never one already finalized or cancelled", () => {
-    for (const status of ["finalized", "cancelled", "cancelledAfterFinalized"] as const) {
-      expect(canFinalize(status, d(0))).toBe(false)
-      expect(canFinalize(status, d(10))).toBe(false)
-    }
-  })
-})
-
 describe("createWarrantyInvoiceBody", () => {
   const line = { productId: "PROD000001", quantity: 1, warranty: { choice: "full" } }
 
-  it("adds VAT, keeps the claim's fee and leaves both ticks off by default", () => {
+  it("keeps the claim's fee and leaves both ticks off by default", () => {
     const body = createWarrantyInvoiceBody.parse({ troubleshootId: 1, lines: [line] })
-    expect(body).toMatchObject({ addVat: true, faultyUnitReceived: false, letterReceived: false, paymentMethod: null })
+    expect(body).toMatchObject({ faultyUnitReceived: false, letterReceived: false, paymentMethod: null })
     expect(body.fee).toBeUndefined()
   })
 

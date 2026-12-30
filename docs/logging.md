@@ -18,7 +18,7 @@ the terminal closes. There's no log file and no log service.
 
 What you'll see at `info`: server start, `listening for db changes`, `permissions synced` (only when a permission was
 created or its description changed), and two lines per request (`incoming request`, `request completed` with the
-status and time). At `warn`: Redis problems, obsolete permissions. At
+status and time). At `warn`: cache problems, obsolete permissions. At
 `debug`: cache hits and misses.
 
 ## Keeping logs

@@ -48,16 +48,22 @@ export const repairJobEvent = z.object({
       "paymentConfirmed",
       "creditConfirmed",
       "confirmationUndone",
+      "quotationCreated",
+      "quotationPaymentConfirmed",
+      "quotationCreditConfirmed",
+      "quotationConfirmationUndone",
+      "quotationCancelled",
     ])
     .describe(
       "repairReopened: a completed repair back in progress; reopened: a cancelled job back where it was; " +
         "invoiceCreated / paymentConfirmed / creditConfirmed / confirmationUndone / issued / invoiceCancelled: its " +
-        "repair invoice made, confirmed, back to draft, finalized, cancelled",
+        "repair invoice made, confirmed, back to draft, finalized, cancelled; quotation…: its repair quotation made, " +
+        "confirmed, back to active, cancelled",
     ),
   repairId: z.number().int().nullable().describe("Set when it was about the repair"),
   fromStatus: repairReceivedNoteStatus.nullable().describe("The job's status before; null when the note was saved"),
   toStatus: repairReceivedNoteStatus,
-  reason: z.string().nullable().describe("Why: set on repairReopened, cancelled, reopened and invoiceCancelled"),
+  reason: z.string().nullable().describe("Why: set on repairReopened, cancelled, reopened, invoiceCancelled and quotationCancelled"),
   creator: z.object({ id: z.string(), name: z.string() }).nullable(),
   createdAt: z.date(),
 })

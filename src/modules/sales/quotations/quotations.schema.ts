@@ -1,5 +1,5 @@
 import { z } from "zod"
-import { money, dateOnly } from "#http/fields.js"
+import { dateOnly, money, quantity, quantityInput } from "#http/fields.js"
 import { vatMethod } from "#modules/admin/settings/settings.schema.js"
 import { pageQuery, pageResult, documentListLimit, onlySearchesAbove100, searchText } from "#http/pagination.js"
 
@@ -30,7 +30,8 @@ export const quotationStatus = z
       "is edited, confirmed or cancelled like an active one",
   )
 
-// An invoice's type. Quotations are for sales only; invoices, delivery notes and sales orders show the type.
+// An invoice's type; invoices, delivery notes and sales orders show it. The quotations here are sales only: a repair's and
+// a warranty claim's have their own schemas (modules/after-sales).
 export const invoiceType = z
   .enum(["sales", "service", "warranty"])
   .describe("sales; service = a repair invoice (or an imported old one); warranty = a warranty claim's invoice (or an imported old one)")
@@ -50,7 +51,7 @@ export const quotationItem = z.object({
   productId: z.string(),
   product: z.object({ sku: z.string(), description: z.string().nullable(), imageUrl: z.string().nullable() }),
   description: z.string(),
-  quantity: z.number().int(),
+  quantity,
   unitPrice: money,
   listPrice: money
     .nullable()
@@ -85,6 +86,7 @@ export const quotationSummary = z.object({
   status: quotationStatus,
   confirmedById: z.string().nullable().describe("Who set paymentConfirmed or creditConfirmed; kept when cancelled, cleared when reopened"),
   confirmedBy: party.nullable(),
+  confirmedAt: z.date().nullable().describe("When it was confirmed; null on quotations confirmed before it was kept"),
   cancelReason: z.string().nullable().describe("Why it was last cancelled (the server's reason when expired); kept when reopened"),
   cancelledBy: z.string().nullable(),
   cancelledAt: z.date().nullable(),
@@ -113,7 +115,7 @@ const documentCustomer = party.extend({
   street: z.string().nullable(),
   city: z.string().nullable(),
   district: z.string().nullable(),
-  country: z.string(),
+  country: z.string().nullable(),
   contactPerson: z.string().nullable(),
   contactPhones: z.array(z.string()),
   vatNumber: z.string().nullable(),
@@ -154,7 +156,7 @@ export const quotationItemInput = z
   .object({
     productId,
     description: z.string().trim().min(1).max(500).optional().describe("Defaults to the product title"),
-    quantity: z.number().int().min(1),
+    quantity: quantityInput,
     unitPrice: amount.optional().describe("Defaults to the product price"),
     discountType: discountType.default("none"),
     discountValue: amount.prefault(0),

@@ -1,5 +1,5 @@
 import { z } from "zod"
-import { dateOnly } from "#http/fields.js"
+import { dateOnly, quantity } from "#http/fields.js"
 import { documentListLimit, onlySearchesAbove100, pageQuery, pageResult, searchText } from "#http/pagination.js"
 import { invoiceType } from "#modules/sales/quotations/quotations.schema.js"
 import { pickedWarehouseId } from "#modules/warehouse/warehouses/warehouses.schema.js"
@@ -80,14 +80,14 @@ export const deliveryNote = deliveryNoteSummary.extend({
       street: z.string().nullable(),
       city: z.string().nullable(),
       district: z.string().nullable(),
-      country: z.string(),
+      country: z.string().nullable(),
     }),
     items: z.array(
       z.object({
         lineNo: z.number().int(),
         productId: z.string(),
         description: z.string(),
-        quantity: z.number().int(),
+        quantity,
         warrantyMonths: z.number().int(),
         warrantyEndsAt: dateOnly.nullable().describe("Set when the invoice was finalized (warranty starts on the invoice)"),
         product: z.object({ sku: z.string(), title: z.string(), imageUrl: z.string().nullable() }),

@@ -224,9 +224,20 @@ describe("a repair invoice's life", () => {
     expect(cancelled.json()).toMatchObject({ status: "cancelled", confirmedBy: user.id })
   })
 
+  it("is finalized from its draft when it is free, with no payment method and nothing to confirm", async () => {
+    const free = await call("POST", "/repair-invoices", { repairId, customerId, serviceCharge: 0, prices: [{ productId: partId, unitPrice: 0 }] })
+    expect(free.json()).toMatchObject({ status: "draft", grandTotal: 0, paymentMethod: null })
+    const { id } = free.json()
+    expect((await call("POST", `/repair-invoices/${id}/confirm-payment`)).json().error.code).toBe("CONFIRMATION_MISMATCH")
+    expect((await call("PATCH", `/repair-invoices/${id}`, { serviceCharge: 100 })).statusCode).toBe(400)
+    expect((await call("POST", `/repair-invoices/${id}/finalize`)).json()).toMatchObject({ status: "finalized", confirmedBy: null, grandTotal: 0 })
+    expect(await statuses()).toEqual({ repair: "issued", note: "issued" })
+    expect((await call("POST", `/repair-invoices/${id}/cancel`, { reason: "Test done" })).json().status).toBe("cancelledAfterFinalized")
+  })
+
   it("keeps every step in the job's history and lists the invoices on the repair", async () => {
     const actions = (await db.repairJobEvent.findMany({ where: { repairReceivedNoteId: noteId }, orderBy: { id: "asc" }, select: { action: true } })).map((e) => e.action)
-    expect(actions.slice(-9)).toEqual([
+    expect(actions.slice(-12)).toEqual([
       "invoiceCreated",
       "paymentConfirmed",
       "confirmationUndone",
@@ -236,10 +247,13 @@ describe("a repair invoice's life", () => {
       "invoiceCreated",
       "paymentConfirmed",
       "invoiceCancelled",
+      "invoiceCreated",
+      "issued",
+      "invoiceCancelled",
     ])
     const repair = (await call("GET", `/repairs/${repairId}`)).json()
-    expect(repair.invoices.map((invoice: { status: string }) => invoice.status)).toEqual(["cancelled", "cancelledAfterFinalized"])
+    expect(repair.invoices.map((invoice: { status: string }) => invoice.status)).toEqual(["cancelledAfterFinalized", "cancelled", "cancelledAfterFinalized"])
     const list = (await call("GET", `/repair-invoices?q=${encodeURIComponent(`TEST-${stamp}`)}`, undefined, viewer)).json()
-    expect(list.total).toBe(2)
+    expect(list.total).toBe(3)
   })
 })

@@ -2,6 +2,7 @@ import type { InternalRequisitionStatus, Prisma } from "#generated/prisma/client
 import { db } from "#core/db.js"
 import { BadRequestError, NotFoundError } from "#http/errors.js"
 import { paginate, searchWords } from "#http/pagination.js"
+import { assertQuantityFits } from "#money/quantities.js"
 import type { Actor } from "#security/auth.plugin.js"
 import { approveOnSave, listApprovals, recordApproval, savedStatus } from "#modules/admin/approvals/approvals.service.js"
 import {
@@ -288,7 +289,7 @@ function cancelledStatusOf(status: InternalRequisitionStatus): InternalRequisiti
 async function buildLines(items: InternalRequisitionItemInput[]) {
   const products = await db.product.findMany({
     where: { id: { in: items.map((item) => item.productId) } },
-    select: { id: true, stockAvailable: true, isDeleted: true },
+    select: { id: true, sku: true, stockAvailable: true, soldInFractions: true, isDeleted: true },
   })
   const byId = new Map(products.map((product) => [product.id, product]))
 
@@ -296,6 +297,7 @@ async function buildLines(items: InternalRequisitionItemInput[]) {
     const lineNo = index + 1
     const product = byId.get(item.productId)
     if (!product || product.isDeleted) throw new BadRequestError(`Line ${lineNo}: product ${item.productId} doesn't exist or is deleted`)
+    assertQuantityFits(product, item.quantity)
     return {
       lineNo,
       productId: product.id,

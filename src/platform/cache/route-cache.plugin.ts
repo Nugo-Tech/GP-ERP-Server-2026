@@ -35,8 +35,10 @@ async function lookup(request: FastifyRequest, reply: FastifyReply) {
   const opts = options(request)
   if (!opts) return
   try {
-    const key = await cache.keyFor(opts.tables, `route:${request.url}${opts.perUser ? `:user:${request.user.id}` : ""}`)
-    const hit = await cache.get(key)
+    const { fullKey: key, value: hit } = await cache.find(
+      opts.tables,
+      `route:${request.url}${opts.perUser ? `:user:${request.user.id}` : ""}`,
+    )
     if (hit !== null) {
       request.log.debug({ cacheKey: key }, "cache hit")
       return reply.header("x-cache", "HIT").type("application/json; charset=utf-8").send(hit)
@@ -45,7 +47,7 @@ async function lookup(request: FastifyRequest, reply: FastifyReply) {
     cacheKeys.set(request, { key, ttl: opts.ttl })
     reply.header("x-cache", "MISS")
   } catch (err) {
-    request.log.warn({ err }, "cache read failed, loading from database")
+    request.log.warn({ err }, "cache read failed, loading from the tables")
   }
 }
 

@@ -153,14 +153,14 @@ describe("checkRoles", () => {
   })
 
   it("lets Finance confirm the payment of what the Technical team makes, and neither do both", () => {
-    for (const invoice of ["REPAIR_INVOICES", "WARRANTY_INVOICES"] as const) {
+    for (const document of ["REPAIR_QUOTATIONS", "REPAIR_INVOICES", "WARRANTY_QUOTATIONS", "WARRANTY_INVOICES"] as const) {
       for (const name of ["Technical Admin", "Technical Team"] as const) {
-        expect(ROLES[name].permissions).toContain(`${invoice}.CREATE`)
-        expect(ROLES[name].permissions).not.toContain(`${invoice}.CONFIRM_PAYMENT`)
+        expect(ROLES[name].permissions).toContain(`${document}.CREATE`)
+        expect(ROLES[name].permissions).not.toContain(`${document}.CONFIRM_PAYMENT`)
       }
       for (const name of ["Finance Admin", "Finance Team"] as const) {
-        expect(ROLES[name].permissions).toContain(`${invoice}.CONFIRM_PAYMENT`)
-        expect(ROLES[name].permissions).not.toContain(`${invoice}.CREATE`)
+        expect(ROLES[name].permissions).toContain(`${document}.CONFIRM_PAYMENT`)
+        expect(ROLES[name].permissions).not.toContain(`${document}.CREATE`)
       }
     }
   })

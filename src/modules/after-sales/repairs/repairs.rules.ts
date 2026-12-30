@@ -1,4 +1,5 @@
 import type { Prisma, RepairStatus, TrackingType } from "#generated/prisma/client.js"
+import { NO_QUANTITY } from "#money/quantities.js"
 import type { StockChange } from "#modules/warehouse/stock/stock.service.js"
 
 // The rules of a repair (docs/plans/after-sales.md §3.1, D19–D21), each in one place so the technical team's review
@@ -39,7 +40,7 @@ export const makesFree = (isNonGp: boolean, current: Prisma.Decimal | null, char
 export interface PartLine {
   productId: string
   warehouseId: number
-  quantity: number
+  quantity: Prisma.Decimal
 }
 
 /**
@@ -48,14 +49,14 @@ export interface PartLine {
  * isn't tied to a warehouse until the repair is completed.
  */
 export function partChanges(before: readonly PartLine[], after: readonly PartLine[]) {
-  const quantity = (lines: readonly PartLine[], productId: string) => lines.find((line) => line.productId === productId)?.quantity ?? 0
+  const quantity = (lines: readonly PartLine[], productId: string) => lines.find((line) => line.productId === productId)?.quantity ?? NO_QUANTITY
   const products = [...new Set([...before, ...after].map((line) => line.productId))]
   const hold: StockChange[] = []
   const release: StockChange[] = []
   for (const productId of products) {
-    const change = quantity(after, productId) - quantity(before, productId)
-    if (change > 0) hold.push({ productId, quantity: change })
-    if (change < 0) release.push({ productId, quantity: -change })
+    const change = quantity(after, productId).sub(quantity(before, productId))
+    if (change.gt(0)) hold.push({ productId, quantity: change })
+    if (change.lt(0)) release.push({ productId, quantity: change.neg() })
   }
   return { hold, release }
 }
@@ -69,17 +70,17 @@ export function picksToRelease(after: readonly PartLine[], picks: readonly { pro
   const products = [...new Set(picks.map((pick) => pick.productId))]
   return products.filter((productId) => {
     const line = after.find((part) => part.productId === productId)
-    return !line || picks.filter((pick) => pick.productId === productId).length > line.quantity
+    return !line || line.quantity.lt(picks.filter((pick) => pick.productId === productId).length)
   })
 }
 
 /** The serial-tracked parts that don't have a unit scanned for every one (Complete needs them all, D21). */
 export function missingSerials(
-  parts: readonly { productId: string; quantity: number; trackingType: TrackingType; product: { sku: string } }[],
+  parts: readonly { productId: string; quantity: Prisma.Decimal; trackingType: TrackingType; product: { sku: string } }[],
   picks: readonly { productId: string }[],
 ) {
   return parts
     .filter((part) => part.trackingType === "serial")
-    .map((part) => ({ sku: part.product.sku, quantity: part.quantity, scanned: picks.filter((pick) => pick.productId === part.productId).length }))
+    .map((part) => ({ sku: part.product.sku, quantity: part.quantity.toNumber(), scanned: picks.filter((pick) => pick.productId === part.productId).length }))
     .filter((part) => part.scanned !== part.quantity)
 }

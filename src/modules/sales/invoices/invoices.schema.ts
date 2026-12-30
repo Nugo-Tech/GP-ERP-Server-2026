@@ -1,5 +1,6 @@
 import { z } from "zod"
-import { money, dateOnly } from "#http/fields.js"
+import { CreditNoteStatus, CreditNoteType } from "#generated/prisma/enums.js"
+import { dateOnly, money, quantity } from "#http/fields.js"
 import { pageQuery, pageResult, documentListLimit, onlySearchesAbove100, searchText } from "#http/pagination.js"
 import { discountType, quotationItemInput, invoiceType, quotationStatus, calculationVersion, expectedGrandTotal } from "#modules/sales/quotations/quotations.schema.js"
 import { vatMethod } from "#modules/admin/settings/settings.schema.js"
@@ -41,7 +42,7 @@ export const invoiceItem = z.object({
     trackingType: z.enum(["quantity", "serial"]),
   }),
   description: z.string(),
-  quantity: z.number().int(),
+  quantity,
   unitPrice: money,
   unitCost: money.describe("Product cost when the line was saved"),
   discountType,
@@ -73,6 +74,11 @@ export const invoiceSerialPick = z.object({
     warehouseId: z.number().int().nullable().describe("Where it was scanned (all of an invoice's units are scanned in one); null once issued"),
     accessories: z.array(z.object({ serialNumber: z.string(), accessory: z.object({ name: z.string() }) })),
   }),
+})
+
+// On an invoice, whose units can come back: the printed invoice still shows them.
+const soldSerialPick = invoiceSerialPick.extend({
+  isReturned: z.boolean().describe("Came back on an approved credit note: it may be in stock or sold to someone else now"),
 })
 
 // A list row: the invoice without its lines.
@@ -134,7 +140,7 @@ export const documentCustomer = party.extend({
   street: z.string().nullable(),
   city: z.string().nullable(),
   district: z.string().nullable(),
-  country: z.string(),
+  country: z.string().nullable(),
   vatNumber: z.string().nullable(),
   tinNumber: z.string().nullable(),
 })
@@ -142,7 +148,7 @@ export const documentCustomer = party.extend({
 // The quotation's own figures, to compare with the invoice's.
 const quotationLine = z.object({
   productId: z.string(),
-  quantity: z.number().int(),
+  quantity,
   unitPrice: money,
   unitCost: money,
   discountAmount: money,
@@ -153,7 +159,7 @@ const quotationLine = z.object({
 export const invoice = invoiceSummary.extend({
   customer: documentCustomer,
   items: z.array(invoiceItem),
-  serialPicks: z.array(invoiceSerialPick).describe("Scanned units of the serial-tracked lines"),
+  serialPicks: z.array(soldSerialPick).describe("Scanned units of the serial-tracked lines"),
   quotation: z
     .object({
       id: z.number().int(),
@@ -174,6 +180,20 @@ export const invoice = invoiceSummary.extend({
   canceller: party.nullable(),
   cancelRequester: party.nullable(),
   itemPreparer: party.nullable(),
+  creditNotes: z
+    .array(
+      z.object({
+        id: z.number().int(),
+        creditNoteNumber: z.string(),
+        type: z.enum(CreditNoteType),
+        status: z.enum(CreditNoteStatus),
+        grandTotal: money,
+        createdAt: z.date(),
+        approvedAt: z.date().nullable(),
+      }),
+    )
+    .describe("Oldest first. The approved ones are taken off its sales, in the month they were approved"),
+  leftToCredit: money.describe("Its grand total less its pending and approved credit notes"),
   cancelApprovals: approvalList.describe("Decisions on requests to cancel it, oldest first (screen INVOICE_CANCELLATIONS)"),
 })
 
@@ -317,11 +337,11 @@ export const foundInvoice = z.object({
   isImported: z.boolean().describe("Made in the old system"),
   branchId: z.number().int(),
   customer: z.object({ id: z.string(), code: z.string(), name: z.string(), phones: z.array(z.string()) }),
-  salesOrder: z.object({ id: z.number().int(), orderNumber: z.string() }).nullable().describe("A sale's; null on a warranty claim's invoice"),
+  salesOrder: z.object({ id: z.number().int(), orderNumber: z.string() }).nullable().describe("A sale's; null on a warranty invoice"),
   warrantyClaim: z
     .object({ id: z.number().int(), troubleshootNumber: z.string() })
     .nullable()
-    .describe("A warranty claim's invoice: the claim whose replacement unit was given on it"),
+    .describe("A warranty claim's invoice: the claim whose replacement unit was given on it; null on an imported warranty invoice too"),
   quotation: z.object({ id: z.number().int(), quotationNumber: z.string() }).nullable(),
   deliveryNote: z
     .object({ id: z.number().int(), deliveryNoteNumber: z.string(), status: deliveryNoteStatus, issuedAt: z.date().nullable() })
@@ -333,7 +353,7 @@ export const foundInvoice = z.object({
       productId: z.string(),
       product: z.object({ sku: z.string(), title: z.string() }),
       description: z.string(),
-      quantity: z.number().int(),
+      quantity,
       unitPrice: money,
       lineTotal: money,
       warrantyEndsAt: dateOnly.nullable().describe("null without warranty"),

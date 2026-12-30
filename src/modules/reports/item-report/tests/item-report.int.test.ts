@@ -19,9 +19,9 @@ describe("item report", () => {
   it("totals match its rows", async () => {
     const report = await itemReport({ from: "2026-12-01", to: "2026-12-31" })
     const cents = report.rows.reduce((sum, row) => sum + Math.round(row.lineTotal.toNumber() * 100), 0)
-    const quantity = report.rows.reduce((sum, row) => sum + row.quantity, 0)
+    const quantity = report.rows.reduce((sum, row) => sum + Math.round(row.quantity.toNumber() * 100), 0)
     expect(report.totals.lines).toBe(report.rows.length)
-    expect(report.totals.quantity).toBe(quantity)
+    expect(Math.round(report.totals.quantity.toNumber() * 100)).toBe(quantity)
     expect(Math.round(report.totals.total.toNumber() * 100)).toBe(cents)
   })
 

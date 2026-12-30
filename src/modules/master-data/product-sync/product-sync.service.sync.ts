@@ -131,7 +131,6 @@ export async function syncAllChanges(actor: Actor) {
 /** Pending changes found over 24 hours ago that no warning blocks and that haven't failed automatically before. */
 export async function changesDueForAutoSync(): Promise<number[]> {
   const pending = await db.productSync.findMany({
-    // createdAt is set by the app, so both sides are app time (docs/known-issues.md: app and database times differ by 5:30).
     where: { status: "pending", error: null, createdAt: { lt: new Date(Date.now() - AUTO_SYNC_AFTER_MS) } },
     orderBy: { id: "asc" },
   })

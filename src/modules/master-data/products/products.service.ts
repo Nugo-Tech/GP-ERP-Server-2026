@@ -2,9 +2,11 @@ import type { Prisma, Product } from "#generated/prisma/client.js"
 import { db } from "#core/db.js"
 import { BadRequestError, NotFoundError } from "#http/errors.js"
 import { type SyncQuery, paginate, selectOf, syncWindow } from "#http/pagination.js"
+import { NO_QUANTITY } from "#money/quantities.js"
 import type { Actor } from "#security/auth.plugin.js"
 import { stockLevelsOnHand, withStockOnHand } from "#modules/warehouse/stock/stock.service.js"
-import { ProductHasStockError } from "./products.errors.js"
+import { ProductHasFractionsError, ProductHasStockError } from "./products.errors.js"
+import { assertFractionsAllowed } from "./products.rules.js"
 import type { CreateProductBody, ListProductsQuery, UpdateProductBody } from "./products.schema.js"
 import { productRow } from "./products.schema.js"
 
@@ -57,6 +59,7 @@ export async function getProduct(id: string) {
 }
 
 export async function createProduct(data: CreateProductBody, actor: Actor) {
+  assertFractionsAllowed(data)
   await assertActiveCategory(data.categoryId)
   return db.$transaction(async (tx) => {
     const product = await tx.product.create({ data: { ...data, createdBy: actor.id }, include: withStockLevels })
@@ -74,6 +77,9 @@ export async function updateProduct(id: string, data: UpdateProductBody, actor: 
     const before = await tx.product.findUnique({ where: { id } })
     if (!before) throw new NotFoundError("Product", id)
     if (data.isDeleted === true && !before.isDeleted) await assertNoStock(tx, before)
+    const soldInFractions = data.soldInFractions ?? before.soldInFractions
+    assertFractionsAllowed({ trackingType: data.trackingType ?? before.trackingType, soldInFractions })
+    if (before.soldInFractions && !soldInFractions) await assertWholeStock(tx, before)
     const product = await tx.product.update({
       where: { id },
       data: { ...data, modifiedBy: actor.id, modifiedAt: new Date() },
@@ -90,8 +96,15 @@ export async function updateProduct(id: string, data: UpdateProductBody, actor: 
  */
 export async function assertNoStock(tx: Prisma.TransactionClient, product: Pick<Product, "id" | "sku" | "stockInTransit">) {
   const { _sum } = await tx.stockLevel.aggregate({ where: { productId: product.id }, _sum: { onHand: true } })
-  const onHand = _sum.onHand ?? 0
-  if (onHand > 0 || product.stockInTransit > 0) throw new ProductHasStockError(product.sku, onHand, product.stockInTransit)
+  const onHand = _sum.onHand ?? NO_QUANTITY
+  if (onHand.gt(0) || product.stockInTransit.gt(0)) throw new ProductHasStockError(product.sku, onHand.toNumber(), product.stockInTransit.toNumber())
+}
+
+/** Refuses while any stock figure of the product isn't whole. Runs under the product's row lock, like assertNoStock. */
+async function assertWholeStock(tx: Prisma.TransactionClient, product: Product) {
+  const levels = await tx.stockLevel.findMany({ where: { productId: product.id }, select: { onHand: true, reserved: true } })
+  const figures = [product.stockAvailable, product.stockCommitted, product.stockInTransit, ...levels.flatMap((level) => [level.onHand, level.reserved])]
+  if (figures.some((figure) => !figure.isInteger())) throw new ProductHasFractionsError(product.sku)
 }
 
 /** Products are never deleted: they're deactivated, so their history stays. `PATCH { isDeleted: false }` restores one. */

@@ -11,6 +11,7 @@ export type DocumentType =
   | "SO" // sales order
   | "IN" // invoice
   | "DN" // delivery note
+  | "CN" // credit note
   | "IR" // internal requisition
   | "PO" // purchase order
   | "GR" // goods received note

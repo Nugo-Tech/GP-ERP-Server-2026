@@ -1,13 +1,17 @@
-import type { InvoicePaymentMethod, InvoiceStatus, SalesDocumentType } from "#generated/prisma/client.js"
+import type { InvoicePaymentMethod, InvoiceStatus, Prisma, SalesDocumentType } from "#generated/prisma/client.js"
 import { BadRequestError } from "#http/errors.js"
+import { NO_QUANTITY } from "#money/quantities.js"
 
 // Plain rules with no database access, so invoices.rules.test.ts can check them directly. Also used by repair and
 // warranty claims' invoices.
 
-/** Why the payment fields don't fit, as { field: message }. A warranty claim's invoice may have no payment method. */
+/**
+ * Why the payment fields don't fit, as { field: message }. A repair's or warranty claim's invoice may have no payment
+ * method: it may be free.
+ */
 export function paymentProblems(type: SalesDocumentType, method: InvoicePaymentMethod | null, details: string | null) {
   const problems: Record<string, string> = {}
-  if (!method && type !== "warranty") problems.paymentMethod = "Choose the payment method"
+  if (!method && type === "sales") problems.paymentMethod = "Choose the payment method"
   if (details && method !== "cheque" && method !== "bankTransfer") {
     problems.paymentDetails = "Only for a cheque or a bank transfer"
   }
@@ -25,6 +29,18 @@ export const editableStatuses: InvoiceStatus[] = ["draft", "prepared"]
 
 export const cancelledInvoiceStatuses: InvoiceStatus[] = ["cancelled", "cancelledAfterPrepared", "cancelledAfterFinalized"]
 
+/**
+ * The scanned units an invoice and its delivery note show: the ones still on it, and the ones that came back on an
+ * approved credit note (their picks are released), since both documents printed them.
+ */
+export const shownPicks = {
+  isDeleted: false,
+  OR: [
+    { releasedAt: null },
+    { creditNoteUnits: { some: { isDeleted: false, creditNoteItem: { isDeleted: false, creditNote: { status: "approved" } } } } },
+  ],
+} satisfies Prisma.InvoiceSerialItemWhereInput
+
 /** The status a cancelled invoice gets: it says the stage it was cancelled at. */
 export function cancelledStatusOf(status: InvoiceStatus): InvoiceStatus {
   if (status === "finalized") return "cancelledAfterFinalized"
@@ -34,13 +50,13 @@ export function cancelledStatusOf(status: InvoiceStatus): InvoiceStatus {
 
 export interface StockNeed {
   productId: string
-  quantity: number
+  quantity: Prisma.Decimal
 }
 
 export interface StockLevel {
   id: string
   sku: string
-  stockAvailable: number
+  stockAvailable: Prisma.Decimal
 }
 
 /**
@@ -48,8 +64,8 @@ export interface StockLevel {
  * order, so stock rows are always locked in the same order.
  */
 export function quantitiesByProduct(lines: readonly StockNeed[]): StockNeed[] {
-  const totals = new Map<string, number>()
-  for (const { productId, quantity } of lines) totals.set(productId, (totals.get(productId) ?? 0) + quantity)
+  const totals = new Map<string, Prisma.Decimal>()
+  for (const { productId, quantity } of lines) totals.set(productId, (totals.get(productId) ?? NO_QUANTITY).add(quantity))
   return [...totals].sort(([a], [b]) => a.localeCompare(b)).map(([productId, quantity]) => ({ productId, quantity }))
 }
 
@@ -57,7 +73,7 @@ export function quantitiesByProduct(lines: readonly StockNeed[]): StockNeed[] {
 export function sameGoods(a: readonly StockNeed[], b: readonly StockNeed[]) {
   const before = quantitiesByProduct(a)
   const after = quantitiesByProduct(b)
-  return before.length === after.length && before.every((need, i) => need.productId === after[i]?.productId && need.quantity === after[i]?.quantity)
+  return before.length === after.length && before.every((need, i) => need.productId === after[i]!.productId && need.quantity.eq(after[i]!.quantity))
 }
 
 /** The products that don't have enough available. Empty when every line can be met. */
@@ -65,8 +81,8 @@ export function stockShortages(needs: readonly StockNeed[], levels: readonly Sto
   const byId = new Map(levels.map((level) => [level.id, level]))
   return needs.flatMap(({ productId, quantity }) => {
     const level = byId.get(productId)
-    const available = level?.stockAvailable ?? 0
-    return quantity > available ? [{ productId, sku: level?.sku ?? productId, needed: quantity, available }] : []
+    const available = level?.stockAvailable ?? NO_QUANTITY
+    return quantity.gt(available) ? [{ productId, sku: level?.sku ?? productId, needed: quantity.toNumber(), available: available.toNumber() }] : []
   })
 }
 

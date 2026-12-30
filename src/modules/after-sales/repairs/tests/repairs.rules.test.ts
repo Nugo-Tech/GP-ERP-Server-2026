@@ -3,7 +3,7 @@ import { Prisma } from "#generated/prisma/client.js"
 import { createRepairBody, updateRepairBody } from "../repairs.schema.js"
 import { allows, makesFree, missingSerials, partChanges, picksToRelease } from "../repairs.rules.js"
 
-const part = (productId: string, quantity: number, warehouseId = 2) => ({ productId, warehouseId, quantity })
+const part = (productId: string, quantity: number, warehouseId = 2) => ({ productId, warehouseId, quantity: new Prisma.Decimal(quantity) })
 
 describe("allows", () => {
   it("edits, scans and completes only a repair in progress", () => {
@@ -62,6 +62,13 @@ describe("partChanges", () => {
     ])
   })
 
+  it("holds and gives back fractions of a unit exactly", () => {
+    expect(partChanges([part("A", 0.3), part("B", 1.5)], [part("A", 0.4), part("B", 1.25)])).toEqual({
+      hold: [{ productId: "A", quantity: 0.1 }],
+      release: [{ productId: "B", quantity: 0.25 }],
+    })
+  })
+
   it("moves no stock when only the warehouse changes", () => {
     expect(partChanges([part("A", 2, 1)], [part("A", 2, 2)])).toEqual({ hold: [], release: [] })
   })
@@ -80,8 +87,8 @@ describe("picksToRelease", () => {
 })
 
 describe("missingSerials", () => {
-  const serial = (productId: string, quantity: number) => ({ productId, quantity, trackingType: "serial" as const, product: { sku: `SKU-${productId}` } })
-  const counted = (productId: string, quantity: number) => ({ productId, quantity, trackingType: "quantity" as const, product: { sku: `SKU-${productId}` } })
+  const serial = (productId: string, quantity: number) => ({ productId, quantity: new Prisma.Decimal(quantity), trackingType: "serial" as const, product: { sku: `SKU-${productId}` } })
+  const counted = (productId: string, quantity: number) => ({ productId, quantity: new Prisma.Decimal(quantity), trackingType: "quantity" as const, product: { sku: `SKU-${productId}` } })
 
   it("needs a unit for every unit of a serial-tracked part only", () => {
     expect(missingSerials([serial("A", 2), counted("B", 5)], [{ productId: "A" }, { productId: "A" }])).toEqual([])

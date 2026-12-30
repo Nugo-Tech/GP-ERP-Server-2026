@@ -66,14 +66,24 @@ export function changesPrices(
 export const OPEN_STATUSES = ["draft", "paymentConfirmed", "creditConfirmed"] as const satisfies readonly InvoiceStatus[]
 export const LIVE_STATUSES = [...OPEN_STATUSES, "finalized"] as const satisfies readonly InvoiceStatus[]
 
-/** Which status each action needs: draft → confirmed (payment or credit) → finalized; undo goes back to draft. */
+/** Which status each action needs: draft → confirmed (payment or credit) → finalized (canFinalize); undo goes back to draft. */
 export const ALLOWED_FROM = {
   edit: ["draft"],
   confirm: ["draft"],
   undoConfirmation: ["paymentConfirmed", "creditConfirmed"],
-  finalize: ["paymentConfirmed", "creditConfirmed"],
   cancel: LIVE_STATUSES,
 } as const satisfies Record<string, readonly InvoiceStatus[]>
+
+/**
+ * Whether a repair's or warranty claim's invoice may be finalized from `status`: once its payment or credit is confirmed,
+ * or straight from its draft when it is 0.00, with nothing to pay.
+ */
+export function canFinalize(status: InvoiceStatus, grandTotal: Prisma.Decimal) {
+  return status === "paymentConfirmed" || status === "creditConfirmed" || (status === "draft" && grandTotal.isZero())
+}
+
+/** Whether a repair invoice still lacks its payment method: only a free one (0.00) may have none. */
+export const lacksMethod = (grandTotal: Prisma.Decimal, method: InvoicePaymentMethod | null) => method === null && !grandTotal.isZero()
 
 export const STATUS_WORDS: Record<InvoiceStatus, string> = {
   draft: "a draft",

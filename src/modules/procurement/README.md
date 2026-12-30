@@ -47,26 +47,31 @@ created. Cancel it before cancelling this …". Cancel from the end of the chain
 
 | Status | Means | Next |
 |---|---|---|
-| `draft` | made from an approved PO or international IR; deliveries may be entered; **nothing in stock** | `partiallyCompleted`, `cancelled` |
+| `draft` | made from an approved PO or international IR; deliveries may be entered; **nothing in stock** | `pending` (`POST /:id/submit`), `partiallyCompleted` or completed only when approval is off, `cancelled` |
+| `pending` | submitted, waits for approval; nothing in stock | `approved`, `rejected`, `draft` (goods or warehouse edited), `cancelled` |
+| `approved` | its goods may go into stock; none is yet | `partiallyCompleted`, `completed`, `completedIncomplete`, `draft` (goods or warehouse edited), `cancelled` |
+| `rejected` | has a reason; editing a delivery makes it a draft again | `draft`, `cancelled` |
 | `partiallyCompleted` | the entered goods are in stock; still editable | `completed`, `completedIncomplete` |
 | `completed` | every line arrived in full (or more) | |
 | `completedIncomplete` | closed with goods still short; needs a reason (`incompleteReason`) | |
-| `cancelled` | a draft cancelled with a reason; nothing was ever in stock | |
+| `cancelled` | cancelled with a reason; nothing was ever in stock | |
 
 - One GRN per order, ever (a cancelled one still holds the order). "Create draft GRN" and "Finalize and create GRN"
   are the same server call on the IR or PO; the second only opens the GRN for receiving at once. The draft stage is
   there so the warehouse can be notified of a new GRN (the notifications module, to come).
+- **Approval** (Admin → Approvals, screen `GOODS_RECEIVED_NOTES`; `goods-received-notes.service.approval.ts`): once, before
+  the first goods go into stock. Later deliveries of a partially completed GRN need none. With approval off, putting a
+  draft's goods in stock records an automatic approval. `needsApproval` on the detail says a draft must be submitted.
 - `POST /:id/deliveries` enters a delivery; `PUT /:id/deliveries/:deliveryNo` edits one (warehouse, quantities,
   date, invoice number). In a draft nothing moves. Once `partiallyCompleted`, a new delivery goes into stock at once,
   and an edit first checks, one by one, that the stock it takes back is still free (not committed, not on a transfer,
   its serial units in stock and not sold), then moves the difference (`adjusted` movements back, `received` in). No
-  approval: a mistake is corrected, but stock that has moved on can't be taken back. Imported deliveries can't be edited.
+  second approval: a mistake is corrected, but stock that has moved on can't be taken back. Imported deliveries can't be edited.
 - Any quantity may arrive. Each line stores ordered and received; short and excess are worked out (`lineBalance`). An
   excess needs a reason on the line (`excessReason`).
 - Serial numbers are optional and can be added any time (`POST /:id/serials`) for goods already in stock. `missesSerials`
-  on the detail is worked out, not a status. No GRN approval; only the GRN's cancel after stock moved would need one,
-  and that isn't allowed at all (a stocked GRN is not cancelled).
-- Permissions: `CREATE` (draft), `EDIT` (deliveries), `COMPLETE` (mark partially completed, complete, complete
+  on the detail is worked out, not a status. A GRN with goods in stock is never cancelled.
+- Permissions: `CREATE` (draft), `EDIT` (deliveries, submit), `APPROVE`, `REJECT`, `COMPLETE` (mark partially completed, complete, complete
   incomplete), `CANCEL`, `ADD_SERIALS`.
 
 ## Purchase overview

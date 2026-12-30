@@ -8,7 +8,6 @@ Things that run without anyone calling them. If something "just works", it's pro
 |---|---|---|
 | Environment check | `src/config/env.ts` | Every variable is validated; a missing or wrong one stops the server with a message |
 | Database connection | `src/platform/core/connections.plugin.ts` | Required: the server doesn't start without Postgres |
-| Redis connection | same | Optional: the server starts without it and keeps retrying |
 | Permission sync | `src/platform/security/permissions-sync.plugin.ts` | Creates a `Permission` row for every code in `permissions.ts` and updates changed descriptions |
 | Routes | `src/app.ts` | Every `src/modules/<area>/<name>/<name>.routes.ts` is mounted at `/api/v1/<name>` (or its `urlPrefix`) |
 | API docs | `src/platform/http/swagger.plugin.ts` | `/docs`, except when `APP_ENV=production` |
@@ -79,7 +78,9 @@ permissions at every heartbeat, so a role change applies within 25 s.
 | `stock` | `PRODUCTS.VIEW` | live stock, below |
 | `invoice` `{ id }` | `INVOICES.VIEW` | trigger `Invoice_notify_invoice_change` (migration `20261116090000_invoice_change_events`): after every insert or update of an invoice, its id on channel `invoice_change`, read by `modules/sales/invoices/invoices.events.ts`. Clients reload those rows with `GET /api/v1/invoices/by-ids` (not cached: the event can arrive before the cache is cleared). Postgres drops duplicates within a transaction; a bulk import sends one event per invoice |
 | `quotation` `{ id }` | `QUOTATIONS.VIEW` | trigger `Quotation_notify_quotation_change` (migration `20261116100000_quotation_change_events`), the same way as invoices. `GET /api/v1/quotations/by-ids` also returns deleted ones (`isDeleted`), so clients take them out of the list |
+| `repairQuotation`, `warrantyQuotation` `{ id }` | `REPAIR_QUOTATIONS.VIEW`, `WARRANTY_QUOTATIONS.VIEW` | triggers `Quotation_notify_repair_quotation_change` and `Quotation_notify_warranty_quotation_change` (migration `20261229170100_after_sales_quotations`), using `notify_document_change`, only for a quotation of that type. `GET /api/v1/repair-quotations/by-ids`, `/warranty-quotations/by-ids`. (`quotation` is sent for them too; `GET /quotations/by-ids` leaves them out) |
 | `deliveryNote`, `internalRequisition`, `purchaseOrder`, `goodsReceivedNote` `{ id }` | their screen's `VIEW` | migration `20261116110000_document_change_events`: one function `notify_document_change(channel)` and a trigger per table, the same way as invoices; a GRN delivery announces its GRN (the list row shows the deliveries). Each has `GET /api/v1/<screen>/by-ids` |
+| `creditNote` `{ id }` | `CREDIT_NOTES.VIEW` | trigger `CreditNote_notify_credit_note_change` (migration `20261229150000_credit_notes`), using `notify_document_change`; its lines are only written with the note, which is updated too. `GET /api/v1/credit-notes/by-ids` |
 | `repairReceivedNote` `{ id }` | `REPAIR_RECEIVED_NOTES.VIEW` | trigger `RepairReceivedNote_notify_repair_received_note_change` (migration `20261206090000_repair_received_notes`), using `notify_document_change`; its items are only written with the note, which is updated too. `GET /api/v1/repair-received-notes/by-ids` |
 | `repairInvoice` `{ id }` | `REPAIR_INVOICES.VIEW` | trigger `Invoice_notify_repair_invoice_change` (migration `20261208090100_repair_invoices`), using `notify_document_change`, only for an invoice with a repair. `GET /api/v1/repair-invoices/by-ids`. (`invoice` is sent for it too; `GET /invoices/by-ids` leaves it out) |
 | `warrantyInvoice` `{ id }` | `WARRANTY_INVOICES.VIEW` | trigger `Invoice_notify_warranty_invoice_change` (migration `20261209090100_warranty_invoices`), using `notify_document_change`, only for an invoice with a warranty claim. `GET /api/v1/warranty-invoices/by-ids`. (`invoice` is sent for it too; `GET /invoices/by-ids` leaves it out.) Issuing its delivery note also issues the claim and marks the faulty unit `replaced` (`issueWarrantyClaim`, called by `delivery-notes.service.ts`), so a `troubleshoot` event follows |
@@ -136,18 +137,21 @@ Postgres sequences (`quotation_number_seq`, …) remain only for the old-data im
 - Signing in sets an httpOnly cookie (`SESSION_COOKIE_NAME`, default `sid`) holding a random id. The database stores
   only its SHA-256 hash, so a leaked row can't be used to sign in.
 - Sessions expire after `SESSION_TTL_SECONDS` (default 8 hours) **without activity**: each use pushes the expiry
-  forward.
+  forward, written at most every 15 minutes.
 - Expired session rows are deleted at the next sign-in by anyone.
 - Deleting a user ends all their sessions at once.
 
-## When Redis is down
+## The cache's tables
 
-Nothing breaks; it's only slower.
+`cache.entry` and `cache.table_version` (migration `20261229120000_postgres_cache`), in their own schema `cache`.
 
-- Cached routes load from the database.
-- Sessions are read from the `Session` table, so nobody is signed out.
-- Warnings appear in the log (`redis unavailable`, `cache read failed`).
-- To clear the cache by hand afterwards: `redis-cli INCR "cache:ver:*"`.
+- They are `UNLOGGED`: Postgres empties both after a crash, and the cache fills again.
+- `startCacheCleanup` (`src/platform/cache/cache.ts`, started by `src/server.ts`) deletes expired entries every 10 minutes.
+- If they can't be read, responses are built from the tables and the log warns `cache read failed`. Nobody is signed out:
+  sessions aren't cached.
+- Each server uses up to 5 connections for the cache, besides Prisma's pool (10) and the listener (1).
+- To clear the whole cache by hand: `INSERT INTO cache.table_version VALUES ('*', 1) ON CONFLICT ("table") DO UPDATE
+  SET version = table_version.version + 1;`
 
 ## On every request
 

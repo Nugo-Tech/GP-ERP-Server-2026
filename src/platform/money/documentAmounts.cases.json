@@ -1344,6 +1344,146 @@
         "vat": "0.00",
         "grandTotal": "0.00"
       }
+    },
+    {
+      "name": "a fraction of a unit: 1.5 m of cable",
+      "lines": [
+        {
+          "quantity": 1.5,
+          "unitPrice": "480.00",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        }
+      ],
+      "expected": {
+        "lines": [
+          {
+            "subtotal": "720.00",
+            "discount": "0.00",
+            "taxable": "720.00",
+            "vat": "129.60",
+            "total": "849.60"
+          }
+        ],
+        "subtotal": "720.00",
+        "discount": "0.00",
+        "taxable": "720.00",
+        "vat": "129.60",
+        "grandTotal": "849.60"
+      }
+    },
+    {
+      "name": "a fraction's amount rounds half up to the cent: 0.25 at 0.10 is 0.03",
+      "lines": [
+        {
+          "quantity": 0.25,
+          "unitPrice": "0.10",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        }
+      ],
+      "expected": {
+        "lines": [
+          {
+            "subtotal": "0.03",
+            "discount": "0.00",
+            "taxable": "0.03",
+            "vat": "0.01",
+            "total": "0.04"
+          }
+        ],
+        "subtotal": "0.03",
+        "discount": "0.00",
+        "taxable": "0.03",
+        "vat": "0.01",
+        "grandTotal": "0.04"
+      }
+    },
+    {
+      "name": "a fraction's amount below half a cent rounds down: 1.33 at 0.33 is 0.44",
+      "lines": [
+        {
+          "quantity": 1.33,
+          "unitPrice": "0.33",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        }
+      ],
+      "expected": {
+        "lines": [
+          {
+            "subtotal": "0.44",
+            "discount": "0.00",
+            "taxable": "0.44",
+            "vat": "0.08",
+            "total": "0.52"
+          }
+        ],
+        "subtotal": "0.44",
+        "discount": "0.00",
+        "taxable": "0.44",
+        "vat": "0.08",
+        "grandTotal": "0.52"
+      }
+    },
+    {
+      "name": "fractions with a percentage and a fixed discount beside whole units",
+      "lines": [
+        {
+          "quantity": 2.75,
+          "unitPrice": "1234.56",
+          "discountType": "percentage",
+          "discountValue": "7.50",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 0.5,
+          "unitPrice": "999.99",
+          "discountType": "fixed",
+          "discountValue": "25.00",
+          "vatRate": "8.00"
+        },
+        {
+          "quantity": 3,
+          "unitPrice": "150.00",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        }
+      ],
+      "expected": {
+        "lines": [
+          {
+            "subtotal": "3395.04",
+            "discount": "254.63",
+            "taxable": "3140.41",
+            "vat": "565.27",
+            "total": "3705.68"
+          },
+          {
+            "subtotal": "500.00",
+            "discount": "25.00",
+            "taxable": "475.00",
+            "vat": "38.00",
+            "total": "513.00"
+          },
+          {
+            "subtotal": "450.00",
+            "discount": "0.00",
+            "taxable": "450.00",
+            "vat": "81.00",
+            "total": "531.00"
+          }
+        ],
+        "subtotal": "4345.04",
+        "discount": "279.63",
+        "taxable": "4065.41",
+        "vat": "684.27",
+        "grandTotal": "4749.68"
+      }
     }
   ],
   "errors": [
@@ -1392,7 +1532,7 @@
       ],
       "expected": {
         "lineNo": 1,
-        "problem": "notWholeUnits"
+        "problem": "noQuantity"
       }
     },
     {

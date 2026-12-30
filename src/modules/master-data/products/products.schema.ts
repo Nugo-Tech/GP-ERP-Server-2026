@@ -1,5 +1,5 @@
 import { z } from "zod"
-import { money } from "#http/fields.js"
+import { hasQuantityDecimals, money } from "#http/fields.js"
 import { pageQuery, pageResult, searchText, syncResult } from "#http/pagination.js"
 import { approvalList } from "#modules/admin/approvals/approvals.schema.js"
 import { unitInput } from "#modules/warehouse/serial-items/serial-items.schema.js"
@@ -13,6 +13,10 @@ const categoryId = z.string().regex(/^CAT\d{4,}$/, "Must be a category id like C
 export const productIdParams = z.object({ id: productId })
 
 export const trackingType = z.enum(["quantity", "serial"]).describe("quantity = counted only; serial = every unit has a serial number")
+
+const soldInFractions = z
+  .boolean()
+  .describe("Sold in parts of a unit (1.5 m of cable): quantities may have up to 2 decimals. Only for a product counted by quantity")
 
 export const product = z.object({
   id: z.string(),
@@ -40,6 +44,7 @@ export const product = z.object({
   stockVersion: stockLevel.shape.stockVersion,
   additionalInfo: z.string().nullable(),
   trackingType,
+  soldInFractions,
   createdBy: z.string().nullable(),
   createdAt: z.date(),
   modifiedBy: z.string().nullable(),
@@ -69,6 +74,7 @@ export const productRow = product.pick({
   stockOnHand: true,
   stockVersion: true,
   trackingType: true,
+  soldInFractions: true,
   isDeleted: true,
 })
 
@@ -119,6 +125,7 @@ const productFields = z.object({
     .describe("The product's own VAT percent, used when the company's VAT method is perProduct; null = the company's rate, 0 = exempt"),
   additionalInfo: z.string().trim().min(1).max(5000).nullable(),
   trackingType,
+  soldInFractions,
 })
 
 export const createProductBody = productFields.extend({
@@ -132,6 +139,7 @@ export const createProductBody = productFields.extend({
   cost: amount.prefault(0),
   vatRate: productFields.shape.vatRate.default(null),
   additionalInfo: productFields.shape.additionalInfo.default(null),
+  soldInFractions: soldInFractions.default(false),
 })
 
 // From the fields without defaults: `createProductBody.partial()` would keep them, so a PATCH that only renames a
@@ -148,8 +156,10 @@ export const updateProductBody = productFields
 const stockAdjustmentChangeFields = z.object({
   quantity: z
     .number()
-    .int()
+    .min(-1_000_000)
+    .max(1_000_000)
     .refine((value) => value !== 0, "Must not be 0")
+    .refine(hasQuantityDecimals, "Use at most 2 decimals")
     .optional()
     .describe("Signed: + adds to stock on hand in the warehouse, - takes from it (not below 0, nor from stock that has serials)"),
   add: z.array(unitInput).min(1).max(500).optional().describe("Serial-tracked: new units with their serials; stock goes up by as many"),
@@ -199,7 +209,7 @@ export const stockAdjustment = z.object({
   product: z.object({ id: z.string(), sku: z.string(), title: z.string() }),
   warehouseId: z.number().int(),
   reason: z.string(),
-  stockChange: z.number().int().describe("How stock on hand changes in the warehouse: + adds, - takes; 0 for register"),
+  stockChange: z.number().describe("How stock on hand changes in the warehouse: + adds, - takes; 0 for register"),
   change: stockAdjustmentChange.describe("What was asked, as sent"),
   createdAt: z.date(),
   creator: z.object({ id: z.string(), name: z.string() }).nullable().describe("who asked"),

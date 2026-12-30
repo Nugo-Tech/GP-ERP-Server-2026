@@ -11,7 +11,7 @@
 // Units, so nothing is ever a floating-point number:
 //   money     whole cents        1,250.50 → 125050n
 //   rates     hundredths of a %  18%      → 1800n     (a VAT rate, or a percentage discount)
-//   quantity  whole units
+//   quantity  hundredths of a unit  1.5 → 150n    (up to 2 decimals, for goods sold in fractions such as cable)
 
 export const CALCULATION_VERSION = 2
 
@@ -21,6 +21,7 @@ export type DiscountType = "none" | "percentage" | "fixed"
 export type VatMethod = "flat" | "perProduct"
 
 export interface LineInput {
+  /** Hundredths of a unit. */
   quantity: bigint
   /** Cents: the special price when one was given, else the product's price. */
   unitPrice: bigint
@@ -49,11 +50,11 @@ export interface DocumentAmounts<Line extends LineInput = LineInput> {
   grandTotal: bigint
 }
 
-export type AmountProblem = "notWholeUnits" | "negative" | "percentageOver100" | "discountMoreThanSubtotal"
+export type AmountProblem = "noQuantity" | "negative" | "percentageOver100" | "discountMoreThanSubtotal"
 
 /** What a refused line's problem means, in words a user understands. */
 export const amountProblemMessages: Record<AmountProblem, string> = {
-  notWholeUnits: "the quantity must be at least 1",
+  noQuantity: "the quantity must be more than 0",
   negative: "prices, discounts and VAT rates can't be negative",
   percentageOver100: "a percentage discount can't be more than 100%",
   discountMoreThanSubtotal: "the discount is more than the line's subtotal",
@@ -72,6 +73,7 @@ export class AmountError extends Error {
 }
 
 const HUNDRED_PERCENT = 10000n // 100% in hundredths of a %
+const ONE_UNIT = 100n // 1 in hundredths of a unit
 
 /** value ÷ divisor, rounded half up. Both are never negative here. */
 export function roundHalfUp(value: bigint, divisor: bigint): bigint {
@@ -88,9 +90,9 @@ export function lineVatRate(method: VatMethod, companyRate: bigint, productRate:
 
 // ── One line ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-/** quantity × unit price */
+/** quantity × unit price, half up to the cent: exact for whole units, rounded once for a fraction. */
 export function lineSubtotal(line: LineInput): bigint {
-  return line.quantity * line.unitPrice
+  return roundHalfUp(line.quantity * line.unitPrice, ONE_UNIT)
 }
 
 /** Percentage: subtotal × % ÷ 100, half up to the cent. Fixed: the amount, once for the whole line. */
@@ -172,7 +174,7 @@ export function documentAmounts<Line extends LineInput>(inputs: Line[]): Documen
 
 function checkLine(line: LineInput, index: number) {
   const lineNo = index + 1
-  if (line.quantity < 1n) throw new AmountError(lineNo, "notWholeUnits")
+  if (line.quantity <= 0n) throw new AmountError(lineNo, "noQuantity")
   if (line.unitPrice < 0n || line.discountValue < 0n || line.vatRate < 0n) throw new AmountError(lineNo, "negative")
   if (line.discountType === "percentage" && line.discountValue > HUNDRED_PERCENT) {
     throw new AmountError(lineNo, "percentageOver100")

@@ -32,7 +32,8 @@ of the three sends a live event when a row changes (`<name>.events.ts`).
   `POST …/:adjustmentId/approve` (`STOCK_ADJUSTMENTS.APPROVE`), `…/reject` with a reason (`STOCK_ADJUSTMENTS.REJECT`),
   `…/cancel` (`PRODUCTS.ADJUST_STOCK`, only who asked). Each answers `{ adjustment, approvals, product }`.
 - A product holding stock can't be deleted (`409 PRODUCT_HAS_STOCK`); a category used by active products can't either.
-- A customer's `isActive`, `isDormant`, `lastInvoiceDate` and `totalInvoices` are set by the system from invoices.
+- A customer's `isActive`, `lastInvoiceDate` and `totalInvoices` are set by the system from invoices; a customer is only
+  active (invoiced within a year) or inactive. Its sales person is one of the `SALES_PERSON` dropdown (Admin → Dropdowns).
 - Product images go straight from the browser to Cloudflare R2 (`products.images.ts` gives a signed upload URL).
 - `GET`/`PUT /products/:id/accessories` (what comes in each product's box) use the product's keys, on purpose.
 

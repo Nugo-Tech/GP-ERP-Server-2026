@@ -1,21 +1,20 @@
-import type { Redis } from "ioredis"
 import type { Logger } from "pino"
 import { env } from "#config/env.js"
 import { logger } from "#core/logger.js"
-import { redis } from "#core/redis.js"
+import { postgresStore, type CacheStore } from "./cache.store.js"
 
-// Redis cache keyed by the DB tables the data comes from.
+// Cache keyed by the DB tables the data comes from, kept in Postgres (cache.store.ts).
 //
 // Every key embeds the current version of its tables (e.g. "Product@7"). When Postgres reports a write to a table,
 // platform/cache/db-events.plugin.ts calls invalidate("Product"), which bumps the version: every cached list page, filter and item
-// built from that table becomes unreachable at once and expires through its TTL. No key scanning.
+// built from that table becomes unreachable at once, and is deleted after its TTL (startCacheCleanup).
 //
 // Most code never calls this directly — add `config: { cache: ["Product"] }` to a GET route instead (platform/cache/route-cache.plugin.ts).
 // Use remember() for data needed outside a route (e.g. settings, the logged-in user). It stores JSON, so return
 // JSON-safe values (strings instead of Dates/Decimals).
 
-const versionKey = (table: string) => `cache:ver:${table}`
 const GLOBAL = "*" // bumped by invalidateAll(); part of every key
+const CLEANUP_EVERY_MS = 10 * 60_000
 
 export interface RememberOptions {
   tables: string[]
@@ -25,38 +24,32 @@ export interface RememberOptions {
 
 export class Cache {
   constructor(
-    private readonly redis: Redis,
+    private readonly store: CacheStore,
     private readonly log: Logger,
     private readonly defaultTtl: number,
   ) {}
 
-  /** Full Redis key for `key`, stamped with the current versions of `tables`. */
-  async keyFor(tables: string[], key: string): Promise<string> {
-    const all = [GLOBAL, ...tables]
-    const versions = await this.redis.mget(all.map(versionKey))
-    return `cache:${all.map((t, i) => `${t}@${versions[i] ?? 0}`).join(",")}:${key}`
-  }
-
-  get(fullKey: string): Promise<string | null> {
-    return this.redis.get(fullKey)
+  /** The cached value (null = none), and the full key, stamped with the current versions of `tables`, to set() it with. */
+  find(tables: string[], key: string): Promise<{ fullKey: string; value: string | null }> {
+    return this.store.find([GLOBAL, ...tables], key)
   }
 
   async set(fullKey: string, value: string, ttl = this.defaultTtl): Promise<void> {
-    await this.redis.set(fullKey, value, "EX", ttl)
+    await this.store.set(fullKey, value, ttl)
   }
 
   async remember<T>({ tables, key, ttl }: RememberOptions, load: () => Promise<T>): Promise<T> {
     let fullKey: string
     try {
-      fullKey = await this.keyFor(tables, key)
-      const hit = await this.get(fullKey)
-      if (hit !== null) {
+      const found = await this.find(tables, key)
+      fullKey = found.fullKey
+      if (found.value !== null) {
         this.log.debug({ cacheKey: fullKey }, "cache hit")
-        return JSON.parse(hit) as T
+        return JSON.parse(found.value) as T
       }
     } catch (err) {
-      // Redis down must not take the API down: fall through to the database.
-      this.log.warn({ err }, "cache read failed, loading from database")
+      // A cache problem must not take the API down: load from the tables.
+      this.log.warn({ err }, "cache read failed, loading from the tables")
       return load()
     }
 
@@ -68,15 +61,29 @@ export class Cache {
 
   async invalidate(...tables: string[]): Promise<void> {
     if (tables.length === 0) return
-    const pipeline = this.redis.pipeline()
-    for (const table of tables) pipeline.incr(versionKey(table))
-    await pipeline.exec()
+    await this.store.bumpVersions(tables)
     this.log.debug({ tables }, "cache invalidated")
   }
 
   invalidateAll(): Promise<void> {
     return this.invalidate(GLOBAL)
   }
+
+  async deleteExpired(): Promise<void> {
+    const count = await this.store.deleteExpired()
+    if (count > 0) this.log.debug({ count }, "expired cache entries deleted")
+  }
 }
 
-export const cache = new Cache(redis, logger.child({ module: "cache" }), env.CACHE_TTL_SECONDS)
+const log = logger.child({ module: "cache" })
+
+export const cache = new Cache(postgresStore, log, env.CACHE_TTL_SECONDS)
+
+/** Deletes expired entries now and then every 10 minutes. Returns a function that stops it. */
+export function startCacheCleanup(): () => void {
+  const run = () => void cache.deleteExpired().catch((err: unknown) => log.warn({ err }, "cache cleanup failed"))
+  run()
+  const timer = setInterval(run, CLEANUP_EVERY_MS)
+  timer.unref()
+  return () => clearInterval(timer)
+}

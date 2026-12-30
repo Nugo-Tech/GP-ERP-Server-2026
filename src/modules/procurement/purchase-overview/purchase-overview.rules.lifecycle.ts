@@ -7,13 +7,14 @@ import { stepStates, type StepState } from "#modules/sales/sales-overview/sales-
 
 // How far a procurement order (an internal requisition and what came of it) has got, worked out from its documents on
 // every read (nothing about it is stored), as docs/decisions/document-lifecycles.md describes:
-//   requisition → approved → purchaseOrder → poApproved → goodsReceivedNote → receiving → completed
+//   requisition → approved → purchaseOrder → poApproved → goodsReceivedNote → grnApproved → receiving → completed
 // An international requisition has no purchase order, so no PO steps. goodsReceivedNote = the draft GRN is made;
 // receiving = it is partially completed (goods in stock); completed = completed, in full or not. An Approved step is
-// left out when the document was approved automatically, saved while approval was off (decision 8).
+// left out when the document was approved automatically, saved while approval was off (decision 8). So is grnApproved
+// when goods went into stock with no approval recorded: GRNs weren't always approved.
 // Pure: no database.
 
-export const PROCUREMENT_STEPS = ["requisition", "approved", "purchaseOrder", "poApproved", "goodsReceivedNote", "receiving", "completed"] as const
+export const PROCUREMENT_STEPS = ["requisition", "approved", "purchaseOrder", "poApproved", "goodsReceivedNote", "grnApproved", "receiving", "completed"] as const
 export type ProcurementStepKey = (typeof PROCUREMENT_STEPS)[number]
 
 /** Where an order is, in one word; the client words it. */
@@ -28,6 +29,9 @@ export const PROCUREMENT_STAGES = [
   "purchaseOrderApproved",
   "cancelledAfterApproval", // the approved purchase order, or an approved international requisition, was cancelled
   "goodsReceivedNoteDraft",
+  "goodsReceivedNotePending",
+  "goodsReceivedNoteRejected",
+  "goodsReceivedNoteApproved",
   "goodsReceivedNoteCancelled",
   "partiallyReceived",
   "completed",
@@ -61,7 +65,7 @@ export interface ProcurementLifecycleOrder {
   creator: Person
   approved: Approved | null // the requisition's latest approval
   purchaseOrder: (Recorded & { status: PurchaseOrderStatus; approved: Approved | null }) | null
-  goodsReceivedNote: (Recorded & { status: GoodsReceivedNoteStatus; modifiedAt: Date | null; deliveries: Recorded[] }) | null
+  goodsReceivedNote: (Recorded & { status: GoodsReceivedNoteStatus; modifiedAt: Date | null; approved: Approved | null; deliveries: Recorded[] }) | null
 }
 
 export function procurementStage(order: ProcurementLifecycleOrder): ProcurementStage {
@@ -89,6 +93,12 @@ function goodsReceivedNoteStage(status: GoodsReceivedNoteStatus): ProcurementSta
   switch (status) {
     case "draft":
       return "goodsReceivedNoteDraft"
+    case "pending":
+      return "goodsReceivedNotePending"
+    case "rejected":
+      return "goodsReceivedNoteRejected"
+    case "approved":
+      return "goodsReceivedNoteApproved"
     case "cancelled":
       return "goodsReceivedNoteCancelled"
     case "partiallyCompleted":
@@ -136,7 +146,11 @@ function reachedStep(stage: ProcurementStage, hasPurchaseOrder: boolean): { step
     case "cancelledAfterApproval":
       return { step: hasPurchaseOrder ? "poApproved" : "approved", stopped: true }
     case "goodsReceivedNoteDraft":
+    case "goodsReceivedNotePending":
       return { step: "goodsReceivedNote", stopped: false }
+    case "goodsReceivedNoteApproved":
+      return { step: "grnApproved", stopped: false }
+    case "goodsReceivedNoteRejected":
     case "goodsReceivedNoteCancelled":
       return { step: "goodsReceivedNote", stopped: true }
     case "partiallyReceived":
@@ -145,6 +159,15 @@ function reachedStep(stage: ProcurementStage, hasPurchaseOrder: boolean): { step
     case "completedIncomplete":
       return { step: "completed", stopped: false }
   }
+}
+
+/**
+ * Whether the GRN got past approval without anyone approving it. Read from its status first: a GRN back in draft after
+ * an edit still has its old approval, but will need a new one.
+ */
+function skippedApproval(note: ProcurementLifecycleOrder["goodsReceivedNote"]) {
+  if (!note || !["approved", "partiallyCompleted", "completed", "completedIncomplete"].includes(note.status)) return false
+  return note.approved?.isAutomatic ?? true
 }
 
 const person = (user: Person | undefined) => user?.name ?? null
@@ -157,6 +180,7 @@ export function procurementSteps(order: ProcurementLifecycleOrder, stage = procu
     ...(order.isInternational ? (["purchaseOrder", "poApproved"] as const) : []),
     ...(order.approved?.isAutomatic ? (["approved"] as const) : []),
     ...(purchaseOrder?.approved?.isAutomatic ? (["poApproved"] as const) : []),
+    ...(skippedApproval(goodsReceivedNote) ? (["grnApproved"] as const) : []),
   ])
   const keys = PROCUREMENT_STEPS.filter((key) => !skipped.has(key))
   const deliveries = goodsReceivedNote?.deliveries ?? []
@@ -167,6 +191,7 @@ export function procurementSteps(order: ProcurementLifecycleOrder, stage = procu
     purchaseOrder: recorded(purchaseOrder),
     poApproved: recorded(purchaseOrder?.approved),
     goodsReceivedNote: recorded(goodsReceivedNote),
+    grnApproved: recorded(goodsReceivedNote?.approved),
     receiving: recorded(deliveries[0]),
     completed: { at: isFinished ? (goodsReceivedNote?.modifiedAt ?? null) : null, by: null },
   }

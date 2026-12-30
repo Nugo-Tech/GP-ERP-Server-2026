@@ -3,6 +3,7 @@ import type { Prisma } from "#generated/prisma/client.js"
 import { env } from "#config/env.js"
 import { db } from "#core/db.js"
 import { logger } from "#core/logger.js"
+import { NO_QUANTITY } from "#money/quantities.js"
 import { entriesChangedSince, entriesWithSkus, type ContentfulEntry } from "./product-sync.contentful.js"
 import { SyncRunningError } from "./product-sync.errors.js"
 import { skuKey, toCmsProduct, type Entry } from "./product-sync.rules.cms-product.js"
@@ -102,14 +103,14 @@ async function loadErpProducts(entriesBySku: Map<string, EntriesOfSku>) {
     include: { category: { select: { name: true } } },
   })
   const onHand = await db.stockLevel.groupBy({ by: ["productId"], where: { productId: { in: products.map((p) => p.id) } }, _sum: { onHand: true } })
-  const onHandById = new Map(onHand.map((s) => [s.productId, s._sum.onHand ?? 0]))
+  const onHandById = new Map(onHand.map((s) => [s.productId, s._sum.onHand ?? NO_QUANTITY]))
   const categories = await db.category.findMany({ where: { isDeleted: false }, select: { name: true } })
   const byEntryId = new Map<string, ErpRow>()
   for (const p of products) if (p.contentfulEntryId) byEntryId.set(p.contentfulEntryId, p)
   return {
     byEntryId,
     bySku: new Map(products.map((p) => [skuKey(p.sku), p])),
-    stockOf: (p: ErpRow) => (onHandById.get(p.id) ?? 0) + p.stockInTransit,
+    stockOf: (p: ErpRow) => (onHandById.get(p.id) ?? NO_QUANTITY).add(p.stockInTransit).toNumber(),
     categoryNames: new Set(categories.map((c) => c.name.toLowerCase())),
   }
 }
@@ -177,7 +178,7 @@ async function recordChange(key: string, change: NewChange | null, checkStartedA
   return db.$transaction(async (tx) => {
     const ofSku = { sku: { equals: key, mode: "insensitive" } } as const
     // What this check read is older than a sync made meanwhile (e.g. it read the product as missing and would open a
-    // create). syncedAt and checkStartedAt are both app time.
+    // create). syncedAt and checkStartedAt are both the app's clock.
     const syncedMeanwhile = await tx.productSync.findFirst({ where: { ...ofSku, status: { in: ["synced", "autoSynced"] }, syncedAt: { gt: checkStartedAt } } })
     if (syncedMeanwhile) return false
 
@@ -186,7 +187,7 @@ async function recordChange(key: string, change: NewChange | null, checkStartedA
     if (pending) await tx.productSync.update({ where: { id: pending.id }, data: { status: "superseded", modifiedAt: new Date() } })
     if (!change) return false
     const json = (value: unknown) => value as Prisma.InputJsonValue
-    // createdAt from the app's clock: the 24-hour rule compares it with app time (docs/known-issues.md).
+    // createdAt from the app's clock: the 24-hour rule compares it with that clock.
     await tx.productSync.create({
       data: { ...change, changes: json(change.changes), values: json(change.values), warnings: json(change.warnings), createdAt: new Date() },
     })

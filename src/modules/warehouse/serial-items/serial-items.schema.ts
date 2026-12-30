@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { quantity } from "#http/fields.js"
 import { pageQuery, pageResult } from "#http/pagination.js"
 import { accessoryId } from "#modules/master-data/accessories/accessories.schema.js"
 
@@ -95,12 +96,10 @@ export const stockCheck = z.array(
     productId: z.string(),
     sku: z.string(),
     title: z.string(),
-    stock: z.number().int().describe("On hand in every warehouse, plus in transit"),
-    committed: z.number().int().describe("Committed to finalized invoices and repairs"),
+    stock: quantity.describe("On hand in every warehouse, plus in transit"),
+    committed: quantity.describe("Committed to finalized invoices and repairs"),
     unitsInStock: z.number().int().describe("Units in stock that no repair holds (a unit on a draft invoice counts)"),
-    withoutSerial: z
-      .number()
-      .int()
+    withoutSerial: quantity
       .describe("stock − committed − unitsInStock: what can still go without a serial number (below 0 = data from before the rule)"),
   }),
 )

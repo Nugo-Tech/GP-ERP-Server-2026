@@ -34,13 +34,22 @@ describe("sales summary", () => {
     expect(summary.months[0]!.salesNet).toBe((await soldNet("sales")).toFixed(2))
   })
 
-  it("a month's figure is its sales less what was cancelled in it", async () => {
+  it("a month's figure is its sales less what was cancelled and credited in it", async () => {
     const summary = await salesSummary({ month: month.month, types: ["sales", "service", "warranty"] })
     for (const row of summary.months) {
-      expect(new Prisma.Decimal(row.salesNet).minus(row.cancelledNet).toFixed(2)).toBe(row.net)
+      expect(new Prisma.Decimal(row.salesNet).minus(row.cancelledNet).minus(row.creditedNet).toFixed(2)).toBe(row.net)
     }
     const days = summary.days.reduce((sum, day) => sum.plus(day.net), new Prisma.Decimal(0))
     expect(days.toFixed(2)).toBe(summary.totals.net)
+  })
+
+  it("its credit notes are the invoice report's", async () => {
+    const [summary, report] = await Promise.all([
+      salesSummary({ month: month.month, types: ["sales", "service", "warranty"] }),
+      invoiceReport({ from: month.from, to: month.to }),
+    ])
+    const { creditNotes, total, vat } = report.creditNotes!.totals
+    expect(summary.totals).toMatchObject({ creditNoteCount: creditNotes, creditedNet: total.minus(vat).toFixed(2) })
   })
 
   it("a later cancel leaves the month it was sold in as it was", async () => {

@@ -166,6 +166,14 @@ model User {
   modifiedDeliveryNotes            DeliveryNote[]                  @relation("DeliveryNoteModifiedBy")
   deliveredDeliveryNotes           DeliveryNote[]                  @relation("DeliveryNoteDeliveredBy")
   cancelledDeliveryNotes           DeliveryNote[]                  @relation("DeliveryNoteCancelledBy")
+  approvedCreditNotes              CreditNote[]                    @relation("CreditNoteApprovedBy")
+  cancelledCreditNotes             CreditNote[]                    @relation("CreditNoteCancelledBy")
+  createdCreditNotes               CreditNote[]                    @relation("CreditNoteCreatedBy")
+  modifiedCreditNotes              CreditNote[]                    @relation("CreditNoteModifiedBy")
+  createdCreditNoteItems           CreditNoteItem[]                @relation("CreditNoteItemCreatedBy")
+  modifiedCreditNoteItems          CreditNoteItem[]                @relation("CreditNoteItemModifiedBy")
+  createdCreditNoteSerialItems     CreditNoteSerialItem[]          @relation("CreditNoteSerialItemCreatedBy")
+  modifiedCreditNoteSerialItems    CreditNoteSerialItem[]          @relation("CreditNoteSerialItemModifiedBy")
   cancelledInternalRequisitions    InternalRequisition[]           @relation("InternalRequisitionCancelledBy")
   createdInternalRequisitions      InternalRequisition[]           @relation("InternalRequisitionCreatedBy")
   modifiedInternalRequisitions     InternalRequisition[]           @relation("InternalRequisitionModifiedBy")
@@ -250,6 +258,12 @@ model User {
   modifiedTroubleshoots            Troubleshoot[]                  @relation("TroubleshootModifiedBy")
   createdTroubleshootEvents        TroubleshootEvent[]             @relation("TroubleshootEventCreatedBy")
   modifiedTroubleshootEvents       TroubleshootEvent[]             @relation("TroubleshootEventModifiedBy")
+  createdPaymentReceipts           PaymentReceipt[]                @relation("PaymentReceiptCreatedBy")
+  modifiedPaymentReceipts          PaymentReceipt[]                @relation("PaymentReceiptModifiedBy")
+  createdPaymentReceiptInvoices    PaymentReceiptInvoice[]         @relation("PaymentReceiptInvoiceCreatedBy")
+  modifiedPaymentReceiptInvoices   PaymentReceiptInvoice[]         @relation("PaymentReceiptInvoiceModifiedBy")
+  createdPaymentReceiptQuotations  PaymentReceiptQuotation[]       @relation("PaymentReceiptQuotationCreatedBy")
+  modifiedPaymentReceiptQuotations PaymentReceiptQuotation[]       @relation("PaymentReceiptQuotationModifiedBy")
   createdProductSyncs              ProductSync[]                   @relation("ProductSyncCreatedBy")
   modifiedProductSyncs             ProductSync[]                   @relation("ProductSyncModifiedBy")
 
@@ -269,6 +283,7 @@ model Branch {
   quotations           Quotation[]           @relation("QuotationBranch")
   invoices             Invoice[]             @relation("InvoiceBranch")
   deliveryNotes        DeliveryNote[]        @relation("DeliveryNoteBranch")
+  creditNotes          CreditNote[]          @relation("CreditNoteBranch")
   internalRequisitions InternalRequisition[] @relation("InternalRequisitionBranch")
   purchaseOrders       PurchaseOrder[]       @relation("PurchaseOrderBranch")
   goodsReceivedNotes   GoodsReceivedNote[]   @relation("GoodsReceivedNoteBranch")
@@ -276,6 +291,7 @@ model Branch {
   repairReceivedNotes  RepairReceivedNote[]  @relation("RepairReceivedNoteBranch")
   repairs              Repair[]              @relation("RepairBranch")
   troubleshoots        Troubleshoot[]        @relation("TroubleshootBranch")
+  paymentReceipts      PaymentReceipt[]      @relation("PaymentReceiptBranch")
   creator              User?                 @relation("BranchCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
   createdBy            String?
   createdAt            DateTime              @default(now()) @db.Timestamptz(3)
@@ -298,6 +314,7 @@ model Warehouse {
   stockMovements            StockMovement[]
   serialItems               SerialItem[]
   deliveryNotes             DeliveryNote[]
+  creditNotes               CreditNote[] // goods returned into it
   goodsReceived             GoodsReceivedNoteDelivery[]
   transfersOut              StockTransfer[]             @relation("StockTransferFrom")
   transfersIn               StockTransfer[]             @relation("StockTransferTo")
@@ -312,7 +329,7 @@ model Warehouse {
   isDeleted                 Boolean                     @default(false)
 }
 
-// Signed-in sessions; Redis caches them in front of this table. See platform/security/sessions.ts.
+// Signed-in sessions, read on every request. See platform/security/sessions.ts.
 // No audit columns: a row only says a session exists.
 model Session {
   id        String   @id // SHA-256 of the id in the cookie, so a leaked row can't be used to sign in
@@ -430,14 +447,15 @@ model Product {
   cost                     Decimal                         @default(0) @db.Decimal(14, 2)
   vatRate                  Decimal?                        @db.Decimal(5, 2) // percent, 0–100; used only when Setting.vatMethod is perProduct; null = the company's rate, 0 = exempt
   // The stock figures (docs/plans/warehouses.md §3), changed only by modules/warehouse/stock. On hand per warehouse: StockLevel.
-  stockAvailable           Int                             @default(0) // can still be sold: on hand − committed − reserved
-  stockCommitted           Int                             @default(0) // sold on a finalized invoice, not yet issued on its delivery note
-  stockInTransit           Int                             @default(0) // sent on a stock transfer, not yet received
+  stockAvailable           Decimal                         @default(0) @db.Decimal(12, 2) // can still be sold: on hand − committed − reserved
+  stockCommitted           Decimal                         @default(0) @db.Decimal(12, 2) // sold on a finalized invoice, not yet issued on its delivery note
+  stockInTransit           Decimal                         @default(0) @db.Decimal(12, 2) // sent on a stock transfer, not yet received
   // Set by the database (Product_set_stock_version) from one counter for all products whenever stockAvailable changes;
   // never written by the app. Live stock (modules/warehouse/stock) keeps the value with the higher version.
   stockVersion             BigInt                          @default(0)
   additionalInfo           String?
   trackingType             TrackingType
+  soldInFractions          Boolean                         @default(false) // quantities may have 2 decimals (1.5 m of cable); quantity-tracked only (Product_sold_in_fractions_check)
   priceMovements           PriceMovement[]
   costMovements            CostMovement[]
   stockMovements           StockMovement[]
@@ -448,6 +466,7 @@ model Product {
   soldAsAccessories        Accessory[] // accessories that are this product when sold on their own
   quotationItems           QuotationItem[]
   invoiceItems             InvoiceItem[]
+  creditNoteItems          CreditNoteItem[]
   internalRequisitionItems InternalRequisitionItem[]
   purchaseOrderItems       PurchaseOrderItem[]
   goodsReceivedNoteItems   GoodsReceivedNoteItem[]
@@ -535,8 +554,8 @@ model StockMovement {
   kind                StockMovementKind // which figures it changed (docs/plans/warehouses.md §3)
   warehouseId         Int? // the warehouse whose on hand it changed; NULL for committed and released, and before step 5b
   warehouse           Warehouse?         @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
-  quantity            Int // signed change of the figure balanceAfter is about
-  balanceAfter        Int // on hand in its warehouse when it has one, else available stock (before step 5b: stock in hand)
+  quantity            Decimal            @db.Decimal(12, 2) // signed change of the figure balanceAfter is about
+  balanceAfter        Decimal            @db.Decimal(12, 2) // on hand in its warehouse when it has one, else available stock (before step 5b: stock in hand)
   reference           String? // the source document's number, copied with the link; NULL for a stock adjustment
   remarks             String? // the reason, e.g. "Invoice finalized" or an adjustment's reason
   invoiceId           Int? // the invoice finalized or cancelled
@@ -545,6 +564,8 @@ model StockMovement {
   goodsReceivedNote   GoodsReceivedNote? @relation(fields: [goodsReceivedNoteId], references: [id], onDelete: Restrict)
   stockTransferId     Int? // the stock transfer made, sent, received, rejected or cancelled (StockMovement_source_check: one source at most)
   stockTransfer       StockTransfer?     @relation(fields: [stockTransferId], references: [id], onDelete: Restrict)
+  creditNoteId        Int? // the credit note whose returned goods came back
+  creditNote          CreditNote?        @relation(fields: [creditNoteId], references: [id], onDelete: Restrict)
   creator             User?              @relation("StockMovementCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
   createdBy           String?
   createdAt           DateTime           @default(now()) @db.Timestamptz(3)
@@ -558,6 +579,7 @@ model StockMovement {
   @@index([goodsReceivedNoteId])
   @@index([warehouseId])
   @@index([stockTransferId])
+  @@index([creditNoteId])
 }
 
 /// Which stock figures a movement changed (docs/plans/warehouses.md §3).
@@ -566,7 +588,7 @@ enum StockMovementKind {
   committed // available −, committed +: an invoice finalized, or a part added to a repair
   released // committed −, available +: an invoice cancelled before its delivery note was issued, or a repair's part taken off
   issued // on hand −, committed −: a delivery note issued, or a repair completed (its parts used)
-  returned // on hand +, available +: an invoice cancelled after its delivery note was issued
+  returned // on hand +, available +: an invoice cancelled after its delivery note was issued, or goods returned on an approved credit note
   adjusted // on hand ±, available ±: a stock adjustment
   imported // on hand +, available +: old-data imports: the opening stock of Main, and of Replacement (scripts/import-old-replacement-stock.ts)
   reserved // reserved + in the source, available −: a stock transfer made, edited up or resubmitted
@@ -586,8 +608,8 @@ model StockLevel {
   product     Product   @relation(fields: [productId], references: [id], onDelete: Restrict)
   warehouseId Int
   warehouse   Warehouse @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
-  onHand      Int       @default(0) // >= 0 (StockLevel_onHand_check)
-  reserved    Int       @default(0) // on stock transfers from here, not yet sent; 0 <= reserved <= onHand (StockLevel_reserved_check)
+  onHand      Decimal   @default(0) @db.Decimal(12, 2) // >= 0 (StockLevel_onHand_check)
+  reserved    Decimal   @default(0) @db.Decimal(12, 2) // on stock transfers from here, not yet sent; 0 <= reserved <= onHand (StockLevel_reserved_check)
   creator     User?     @relation("StockLevelCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
   createdBy   String?
   createdAt   DateTime  @default(now()) @db.Timestamptz(3)
@@ -634,6 +656,7 @@ model SerialItem {
   accessories                 SerialItemAccessory[]
   movements                   SerialItemMovement[]
   invoicePicks                InvoiceSerialItem[]
+  creditNoteUnits             CreditNoteSerialItem[] // the times it was returned on a credit note
   transfers                   StockTransferSerialItem[]
   claimInvoices               Invoice[]                  @relation("InvoiceOldSerialItem") // service and warranty invoices about it
   repairReceivedNoteItems     RepairReceivedNoteItem[] // the times it was brought in for repair
@@ -771,7 +794,7 @@ model Customer {
   city                  String?
   district              String?
   province              String?
-  country               String               @db.Char(3) // ISO 3166-1 alpha-3, e.g. LKA (modules/admin/countries)
+  country               String?              @db.Char(3) // ISO 3166-1 alpha-3, e.g. LKA (modules/admin/countries); null = not known
   contactPerson         String?
   contactPhones         String[]             @default([])
   vatNumber             String?
@@ -781,15 +804,18 @@ model Customer {
   salesPersonId         String?
   salesPerson           User?                @relation("CustomerSalesPerson", fields: [salesPersonId], references: [id], onDelete: Restrict)
   isCommissioned        Boolean              @default(false) // gets special offers (large or frequent orders); flagged for sales staff, no price logic
-  isActive              Boolean              @default(true) //last invoice is less than 6months
-  isDormant             Boolean              @default(false) //last invoice is over 18months
+  isActive              Boolean              @default(true) // last invoice within a year
+  isDormant             Boolean              @default(false) // not used: a customer is only active or inactive
   lastInvoiceDate       DateTime?            @db.Timestamptz(3)
-  totalInvoices         Int                  @default(0) // set by the system from invoices, like isActive, isDormant and lastInvoiceDate
+  totalInvoices         Int                  @default(0) // set by the system from invoices, like isActive and lastInvoiceDate
   notes                 String?
+  birthdays             Json                 @default("[]") // [{ role, name, date }] of the company's people, at most 20 (customers.schema.ts)
   quotations            Quotation[]
   invoices              Invoice[]
+  creditNotes           CreditNote[]
   repairReceivedNotes   RepairReceivedNote[]
   troubleshoots         Troubleshoot[]
+  paymentReceipts       PaymentReceipt[]
   changedAtMs           BigInt               @default(0) // ms since 1970, set by the database on every write, for GET /sync?since=
   creator               User?                @relation("CustomerCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
   createdBy             String?
@@ -929,46 +955,60 @@ enum SalesDocumentType {
 // Was SaleQuotation until 20261105140000_quotation_types renamed it. A quotation is for a sale only: repairs and
 // warranty claims have their own documents (after-sales plan D7; 20261209120000_quotations_sales_only).
 model Quotation {
-  id                 Int             @id @default(autoincrement())
-  quotationNumber    String          @unique // QT26DEC01000001 (modules/system/numbers); old quotations GPQ-0000001
-  salesOrderId       Int             @unique // the order it starts
-  salesOrder         SalesOrder      @relation(fields: [salesOrderId], references: [id], onDelete: Restrict)
+  id                 Int                       @id @default(autoincrement())
+  quotationNumber    String                    @unique // QT26DEC01000001 (modules/system/numbers); old quotations GPQ-0000001
+  // sales has its sales order; service (a repair's) and warranty (a claim's) have none and are their own modules'
+  // (modules/after-sales/repair-quotations, warranty-quotations). Hand-written CHECK "Quotation_type_fields_check".
+  type               SalesDocumentType         @default(sales)
+  salesOrderId       Int?                      @unique // the order it starts; sales only
+  salesOrder         SalesOrder?               @relation(fields: [salesOrderId], references: [id], onDelete: Restrict)
+  repairId           Int? // service: the Repair it prices; at most one open quotation per repair (index "Quotation_repairId_open_key")
+  repair             Repair?                   @relation(fields: [repairId], references: [id], onDelete: Restrict)
+  warrantyClaimId    Int? // warranty: the Troubleshoot it prices; at most one open one per claim (index "Quotation_warrantyClaimId_open_key")
+  warrantyClaim      Troubleshoot?             @relation("WarrantyClaimQuotations", fields: [warrantyClaimId], references: [id], onDelete: Restrict)
   customerId         String
-  customer           Customer        @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  customer           Customer                  @relation(fields: [customerId], references: [id], onDelete: Restrict)
   salesManagerId     String
-  salesManager       User            @relation("QuotationSalesManager", fields: [salesManagerId], references: [id], onDelete: Restrict)
-  quotationDate      DateTime        @db.Date
-  validUntil         DateTime?       @db.Date // Can set expire date
-  status             QuotationStatus @default(active)
-  subtotal           Decimal         @default(0) @db.Decimal(14, 2) // Σ line subtotal
-  discountTotal      Decimal         @default(0) @db.Decimal(14, 2) // Σ line discountAmount
-  taxTotal           Decimal         @default(0) @db.Decimal(14, 2) // Σ line taxAmount
-  grandTotal         Decimal         @default(0) @db.Decimal(14, 2) // Σ line lineTotal
-  vatMethod          VatMethod       @default(flat) // how its lines' VAT rates were chosen
-  calculationVersion Int             @default(1) // how its amounts were worked out (docs/decisions/document-amounts.md)
+  salesManager       User                      @relation("QuotationSalesManager", fields: [salesManagerId], references: [id], onDelete: Restrict)
+  quotationDate      DateTime                  @db.Date
+  validUntil         DateTime?                 @db.Date // Can set expire date
+  status             QuotationStatus           @default(active)
+  serviceCharge      Decimal?                  @db.Decimal(14, 2) // a repair's charge or a warranty claim's fee; never on a sale
+  serviceTaxRate     Decimal?                  @db.Decimal(5, 2) // VAT percent on the charge when it was saved
+  subtotal           Decimal                   @default(0) @db.Decimal(14, 2) // Σ line subtotal, and the charge
+  discountTotal      Decimal                   @default(0) @db.Decimal(14, 2) // Σ line discountAmount
+  taxTotal           Decimal                   @default(0) @db.Decimal(14, 2) // Σ line taxAmount
+  grandTotal         Decimal                   @default(0) @db.Decimal(14, 2) // Σ line lineTotal
+  vatMethod          VatMethod                 @default(flat) // how its lines' VAT rates were chosen
+  calculationVersion Int                       @default(1) // how its amounts were worked out (docs/decisions/document-amounts.md)
   notes              String? // internal, not printed
   terms              String? // printed on the quotation
   deliveryLocation   String? // typed by the user
-  isPreOrdered       Boolean         @default(false)
+  isPreOrdered       Boolean                   @default(false)
   confirmedById      String? // who set paymentConfirmed or creditConfirmed; kept when cancelled, cleared when reopened
-  confirmedBy        User?           @relation("QuotationConfirmedBy", fields: [confirmedById], references: [id], onDelete: Restrict)
+  confirmedBy        User?                     @relation("QuotationConfirmedBy", fields: [confirmedById], references: [id], onDelete: Restrict)
+  confirmedAt        DateTime?                 @db.Timestamptz(3) // when; kept and cleared with confirmedById. Null on quotations confirmed before it was kept
   cancelReason       String? // why it was last cancelled (the server's when expired); kept when reopened
-  canceller          User?           @relation("QuotationCancelledBy", fields: [cancelledBy], references: [id], onDelete: Restrict)
+  canceller          User?                     @relation("QuotationCancelledBy", fields: [cancelledBy], references: [id], onDelete: Restrict)
   cancelledBy        String?
-  cancelledAt        DateTime?       @db.Timestamptz(3)
+  cancelledAt        DateTime?                 @db.Timestamptz(3)
   items              QuotationItem[]
   invoices           Invoice[] // at most one that isn't cancelled (index "Invoice_quotationId_live_key")
-  requestKey         String?         @unique // the create request's Idempotency-Key, so a repeated create returns this document (platform/http/requestKey.ts)
+  paymentReceipts    PaymentReceiptQuotation[]
+  isImported         Boolean                   @default(false) // from the old system: a service or warranty one may name no repair or claim
+  requestKey         String?                   @unique // the create request's Idempotency-Key, so a repeated create returns this document (platform/http/requestKey.ts)
   branchId           Int // the branch of the user who made it; never changes
-  branch             Branch          @relation("QuotationBranch", fields: [branchId], references: [id], onDelete: Restrict)
-  creator            User?           @relation("QuotationCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
+  branch             Branch                    @relation("QuotationBranch", fields: [branchId], references: [id], onDelete: Restrict)
+  creator            User?                     @relation("QuotationCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
   createdBy          String?
-  createdAt          DateTime        @default(now()) @db.Timestamptz(3)
-  modifier           User?           @relation("QuotationModifiedBy", fields: [modifiedBy], references: [id], onDelete: SetNull)
+  createdAt          DateTime                  @default(now()) @db.Timestamptz(3)
+  modifier           User?                     @relation("QuotationModifiedBy", fields: [modifiedBy], references: [id], onDelete: SetNull)
   modifiedBy         String?
-  modifiedAt         DateTime?       @db.Timestamptz(3)
-  isDeleted          Boolean         @default(false)
+  modifiedAt         DateTime?                 @db.Timestamptz(3)
+  isDeleted          Boolean                   @default(false)
 
+  @@index([repairId])
+  @@index([warrantyClaimId])
   @@index([customerId])
   @@index([salesManagerId])
   @@index([status, id]) // the list: filtered by status, newest first
@@ -995,7 +1035,7 @@ model QuotationItem {
   productId      String
   product        Product      @relation(fields: [productId], references: [id], onDelete: Restrict)
   description    String // product title at the time, editable per quotation
-  quantity       Int // whole units, like Product stock
+  quantity       Decimal      @db.Decimal(12, 2) // like Product stock
   unitPrice      Decimal      @db.Decimal(14, 2) // defaults to Product.price, can be changed
   listPrice      Decimal?     @db.Decimal(14, 2) // Product.price at the time; unitPrice differs when a special price was given. Null on lines saved before it was kept
   unitCost       Decimal      @db.Decimal(14, 2) // Product.cost at the time; for margin, not printed
@@ -1024,8 +1064,8 @@ model QuotationItem {
 // committed; issuing its delivery note takes it out). Cancelling stores how far it got (cancelled, cancelledAfterPrepared,
 // cancelledAfterFinalized); a finalized one only once its delivery note is cancelled, and its committed stock is released.
 // Cancelling never changes the quotation (docs/decisions/document-lifecycles.md). A repair invoice is confirmed between draft and
-// finalized: paymentConfirmed or creditConfirmed (back to draft by undoing it); others never are (CHECK
-// Invoice_confirmation_check).
+// finalized: paymentConfirmed or creditConfirmed (back to draft by undoing it); a warranty claim's too; a
+// 0.00 one is finalized from its draft, and others are never confirmed (CHECK Invoice_confirmation_check).
 enum InvoiceStatus {
   draft
   prepared // a sale's units scanned and its item preparer added; ready to finalize
@@ -1037,7 +1077,8 @@ enum InvoiceStatus {
   cancelledAfterFinalized // cancelled while finalized, only once its delivery note is cancelled
 }
 
-// How the customer pays. Required on sales and repair invoices, optional on warranty ones (checked by the API).
+// How the customer pays. Required on sales invoices, and on a repair invoice with something to pay; optional on
+// warranty ones (checked by the API).
 enum InvoicePaymentMethod {
   cash
   credit
@@ -1064,88 +1105,90 @@ enum InvoicePaymentMethod {
 // repairReceiveNoteId and troubleshootId are old-system numbers as text, on imported invoices only (no foreign key); step
 // 14 of the after-sales plan links them to the imported notes and claims.
 model Invoice {
-  id                    Int                   @id @default(autoincrement())
-  draftNumber           String                @unique // IN26DEC01000003-draft on create (modules/system/numbers); old 26NOV_GP01_3-draft
-  invoiceNumber         String?               @unique // IN26DEC01000014 on finalize (modules/system/numbers); old 26NOV_GP01_14
-  status                InvoiceStatus         @default(draft)
+  id                    Int                     @id @default(autoincrement())
+  draftNumber           String                  @unique // IN26DEC01000003-draft on create (modules/system/numbers); old 26NOV_GP01_3-draft
+  invoiceNumber         String?                 @unique // IN26DEC01000014 on finalize (modules/system/numbers); old 26NOV_GP01_14
+  status                InvoiceStatus           @default(draft)
   quotationId           Int?
-  quotation             Quotation?            @relation(fields: [quotationId], references: [id], onDelete: Restrict)
+  quotation             Quotation?              @relation(fields: [quotationId], references: [id], onDelete: Restrict)
   quotationStatusBefore QuotationStatus? // no longer written: cancelling an invoice never changes its quotation (docs/decisions/document-lifecycles.md rule 3)
   salesOrderId          Int? // the quotation's order, or a new one for a direct invoice; none on a repair invoice
-  salesOrder            SalesOrder?           @relation(fields: [salesOrderId], references: [id], onDelete: Restrict)
+  salesOrder            SalesOrder?             @relation(fields: [salesOrderId], references: [id], onDelete: Restrict)
   repairId              Int? // a repair invoice: the completed Repair it bills (modules/after-sales/repair-invoices)
-  repair                Repair?               @relation(fields: [repairId], references: [id], onDelete: Restrict)
+  repair                Repair?                 @relation(fields: [repairId], references: [id], onDelete: Restrict)
   warrantyClaimId       Int? // a warranty invoice: the Troubleshoot whose replacement it issues (modules/after-sales/warranty-invoices)
-  warrantyClaim         Troubleshoot?         @relation("WarrantyClaimInvoices", fields: [warrantyClaimId], references: [id], onDelete: Restrict)
+  warrantyClaim         Troubleshoot?           @relation("WarrantyClaimInvoices", fields: [warrantyClaimId], references: [id], onDelete: Restrict)
   customerId            String
-  customer              Customer              @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  customer              Customer                @relation(fields: [customerId], references: [id], onDelete: Restrict)
   salesManagerId        String
-  salesManager          User                  @relation("InvoiceSalesManager", fields: [salesManagerId], references: [id], onDelete: Restrict)
-  type                  SalesDocumentType     @default(sales)
+  salesManager          User                    @relation("InvoiceSalesManager", fields: [salesManagerId], references: [id], onDelete: Restrict)
+  type                  SalesDocumentType       @default(sales)
   repairReceiveNoteId   String? // service only
   troubleshootId        String? // warranty only
   oldInvoiceId          Int? // service and warranty: the invoice the item was sold on
-  oldInvoice            Invoice?              @relation("InvoiceOldInvoice", fields: [oldInvoiceId], references: [id], onDelete: Restrict)
+  oldInvoice            Invoice?                @relation("InvoiceOldInvoice", fields: [oldInvoiceId], references: [id], onDelete: Restrict)
   oldInvoiceNumber      String?
   oldSerialItemId       Int? // service and warranty: the unit it is about
-  oldSerialItem         SerialItem?           @relation("InvoiceOldSerialItem", fields: [oldSerialItemId], references: [id], onDelete: Restrict)
+  oldSerialItem         SerialItem?             @relation("InvoiceOldSerialItem", fields: [oldSerialItemId], references: [id], onDelete: Restrict)
   oldSerialNumber       String?
   productModel          String? // warranty only
   deliveryLocation      String?
   paymentMethod         InvoicePaymentMethod?
   paymentDetails        String? // cheque number and bank, or the bank of a transfer; only with those methods
-  dueDate               DateTime              @db.Date
-  serviceCharge         Decimal?              @db.Decimal(14, 2) // a repair's charge or a warranty claim's fee; never on a sale
-  serviceTaxRate        Decimal?              @db.Decimal(5, 2) // VAT percent on the charge when it was saved
-  subtotal              Decimal               @default(0) @db.Decimal(14, 2)
-  discountTotal         Decimal               @default(0) @db.Decimal(14, 2)
-  taxTotal              Decimal               @default(0) @db.Decimal(14, 2)
-  grandTotal            Decimal               @default(0) @db.Decimal(14, 2)
-  vatMethod             VatMethod             @default(flat) // how its lines' VAT rates were chosen
-  calculationVersion    Int                   @default(1) // how its amounts were worked out (docs/decisions/document-amounts.md)
+  dueDate               DateTime                @db.Date
+  serviceCharge         Decimal?                @db.Decimal(14, 2) // a repair's charge or a warranty claim's fee; never on a sale
+  serviceTaxRate        Decimal?                @db.Decimal(5, 2) // VAT percent on the charge when it was saved
+  subtotal              Decimal                 @default(0) @db.Decimal(14, 2)
+  discountTotal         Decimal                 @default(0) @db.Decimal(14, 2)
+  taxTotal              Decimal                 @default(0) @db.Decimal(14, 2)
+  grandTotal            Decimal                 @default(0) @db.Decimal(14, 2)
+  vatMethod             VatMethod               @default(flat) // how its lines' VAT rates were chosen
+  calculationVersion    Int                     @default(1) // how its amounts were worked out (docs/decisions/document-amounts.md)
   notes                 String? // internal, not printed
-  confirmer             User?                 @relation("InvoiceConfirmedBy", fields: [confirmedBy], references: [id], onDelete: Restrict)
+  confirmer             User?                   @relation("InvoiceConfirmedBy", fields: [confirmedBy], references: [id], onDelete: Restrict)
   confirmedBy           String? // repair and warranty claims' invoices: who confirmed payment or credit; kept when cancelled, cleared when undone
-  confirmedAt           DateTime?             @db.Timestamptz(3)
-  finalizer             User?                 @relation("InvoiceFinalizedBy", fields: [finalizedBy], references: [id], onDelete: Restrict)
+  confirmedAt           DateTime?               @db.Timestamptz(3)
+  finalizer             User?                   @relation("InvoiceFinalizedBy", fields: [finalizedBy], references: [id], onDelete: Restrict)
   finalizedBy           String?
-  finalizedAt           DateTime?             @db.Timestamptz(3) // the invoice date printed on a finalized invoice
-  canceller             User?                 @relation("InvoiceCancelledBy", fields: [cancelledBy], references: [id], onDelete: Restrict)
+  finalizedAt           DateTime?               @db.Timestamptz(3) // the invoice date printed on a finalized invoice
+  canceller             User?                   @relation("InvoiceCancelledBy", fields: [cancelledBy], references: [id], onDelete: Restrict)
   cancelledBy           String?
-  cancelledAt           DateTime?             @db.Timestamptz(3)
+  cancelledAt           DateTime?               @db.Timestamptz(3)
   cancelReason          String? // why it was cancelled (sales invoices; imported ones have none)
   // A cancel waiting for approval (Admin → Approvals, INVOICE_CANCELLATIONS): who asked, when, and cancelReason. Cleared
   // when rejected or withdrawn; kept when approved. Nothing moves until it is approved. Hand-written CHECK
   // "Invoice_cancel_request_check".
-  cancelRequester       User?                 @relation("InvoiceCancelRequestedBy", fields: [cancelRequestedBy], references: [id], onDelete: Restrict)
+  cancelRequester       User?                   @relation("InvoiceCancelRequestedBy", fields: [cancelRequestedBy], references: [id], onDelete: Restrict)
   cancelRequestedBy     String?
-  cancelRequestedAt     DateTime?             @db.Timestamptz(3)
+  cancelRequestedAt     DateTime?               @db.Timestamptz(3)
   // Who prepared the goods (ITEM_PREPARER dropdown); a sales invoice needs one to be finalized. Imported ones have it in notes.
-  itemPreparer          User?                 @relation("InvoiceItemPreparer", fields: [itemPreparerId], references: [id], onDelete: Restrict)
+  itemPreparer          User?                   @relation("InvoiceItemPreparer", fields: [itemPreparerId], references: [id], onDelete: Restrict)
   itemPreparerId        String?
   items                 InvoiceItem[]
   deliveryNotes         DeliveryNote[] // at most one that isn't cancelled (DeliveryNote_invoiceId_live_key)
+  creditNotes           CreditNote[]
   serialItems           SerialItem[]
   serialItemMovements   SerialItemMovement[]
   serialPicks           InvoiceSerialItem[]
   stockMovements        StockMovement[]
   stockTransferItems    StockTransferItem[] // transfer lines that move its committed stock
-  laterInvoices         Invoice[]             @relation("InvoiceOldInvoice") // service and warranty invoices about it
-  repairReceivedNotes   RepairReceivedNote[]  @relation("RepairReceivedNoteOldInvoice") // items brought in for repair that were sold on it
-  troubleshoots         Troubleshoot[]        @relation("TroubleshootOldInvoice") // warranty claims for units sold on it
+  laterInvoices         Invoice[]               @relation("InvoiceOldInvoice") // service and warranty invoices about it
+  repairReceivedNotes   RepairReceivedNote[]    @relation("RepairReceivedNoteOldInvoice") // items brought in for repair that were sold on it
+  troubleshoots         Troubleshoot[]          @relation("TroubleshootOldInvoice") // warranty claims for units sold on it
+  paymentReceipts       PaymentReceiptInvoice[]
   // Imported from the old system (scripts/import-old-invoices.ts): read only. It can't be cancelled here, because its
   // stock and units are as the old system left them.
-  isImported            Boolean               @default(false)
-  requestKey            String?               @unique // the create request's Idempotency-Key, so a repeated create returns this document (platform/http/requestKey.ts)
+  isImported            Boolean                 @default(false)
+  requestKey            String?                 @unique // the create request's Idempotency-Key, so a repeated create returns this document (platform/http/requestKey.ts)
   branchId              Int // the branch of the user who made it; never changes
-  branch                Branch                @relation("InvoiceBranch", fields: [branchId], references: [id], onDelete: Restrict)
-  creator               User?                 @relation("InvoiceCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
+  branch                Branch                  @relation("InvoiceBranch", fields: [branchId], references: [id], onDelete: Restrict)
+  creator               User?                   @relation("InvoiceCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
   createdBy             String?
-  createdAt             DateTime              @default(now()) @db.Timestamptz(3)
-  modifier              User?                 @relation("InvoiceModifiedBy", fields: [modifiedBy], references: [id], onDelete: SetNull)
+  createdAt             DateTime                @default(now()) @db.Timestamptz(3)
+  modifier              User?                   @relation("InvoiceModifiedBy", fields: [modifiedBy], references: [id], onDelete: SetNull)
   modifiedBy            String?
-  modifiedAt            DateTime?             @db.Timestamptz(3)
-  isDeleted             Boolean               @default(false)
+  modifiedAt            DateTime?               @db.Timestamptz(3)
+  isDeleted             Boolean                 @default(false)
 
   @@index([quotationId])
   @@index([salesOrderId])
@@ -1181,37 +1224,38 @@ enum WarrantyChoice {
 }
 
 model InvoiceItem {
-  id             Int             @id @default(autoincrement())
-  invoiceId      Int
-  invoice        Invoice         @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
-  lineNo         Int
-  productId      String
-  product        Product         @relation(fields: [productId], references: [id], onDelete: Restrict)
-  description    String
-  quantity       Int
-  unitPrice      Decimal         @db.Decimal(14, 2)
-  unitCost       Decimal         @db.Decimal(14, 2) // Product.cost when the line was saved; for margin, not printed
-  discountType   DiscountType    @default(none)
-  discountValue  Decimal         @default(0) @db.Decimal(14, 2)
-  taxRate        Decimal         @default(0) @db.Decimal(5, 2)
-  subtotal       Decimal         @db.Decimal(14, 2)
-  discountAmount Decimal         @db.Decimal(14, 2)
-  taxAmount      Decimal         @db.Decimal(14, 2)
-  lineTotal      Decimal         @db.Decimal(14, 2)
-  warrantyMonths Int // Product.warrantyMonths when the line was saved; on a warranty claim's line, as its warrantyChoice says
-  warrantyEndsAt DateTime?       @db.Date // set on finalize: the finalize date (company timezone) + warrantyMonths; NULL without warranty
+  id              Int              @id @default(autoincrement())
+  invoiceId       Int
+  invoice         Invoice          @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  lineNo          Int
+  productId       String
+  product         Product          @relation(fields: [productId], references: [id], onDelete: Restrict)
+  description     String
+  quantity        Decimal          @db.Decimal(12, 2)
+  unitPrice       Decimal          @db.Decimal(14, 2)
+  unitCost        Decimal          @db.Decimal(14, 2) // Product.cost when the line was saved; for margin, not printed
+  discountType    DiscountType     @default(none)
+  discountValue   Decimal          @default(0) @db.Decimal(14, 2)
+  taxRate         Decimal          @default(0) @db.Decimal(5, 2)
+  subtotal        Decimal          @db.Decimal(14, 2)
+  discountAmount  Decimal          @db.Decimal(14, 2)
+  taxAmount       Decimal          @db.Decimal(14, 2)
+  lineTotal       Decimal          @db.Decimal(14, 2)
+  warrantyMonths  Int // Product.warrantyMonths when the line was saved; on a warranty claim's line, as its warrantyChoice says
+  warrantyEndsAt  DateTime?        @db.Date // set on finalize: the finalize date (company timezone) + warrantyMonths; NULL without warranty
   // A warranty claim's line only (D24): which warranty the replacement unit gets, and why for other and none
   // (InvoiceItem_warranty_choice_check). rest: warrantyMonths 0, it ends when the faulty unit's warranty does.
-  warrantyChoice WarrantyChoice?
-  warrantyReason String?
-  trackingType   TrackingType // the product's when the line was first made: a draft keeps its rule if the product's changes
-  creator        User?           @relation("InvoiceItemCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
-  createdBy      String?
-  createdAt      DateTime        @default(now()) @db.Timestamptz(3)
-  modifier       User?           @relation("InvoiceItemModifiedBy", fields: [modifiedBy], references: [id], onDelete: SetNull)
-  modifiedBy     String?
-  modifiedAt     DateTime?       @db.Timestamptz(3)
-  isDeleted      Boolean         @default(false)
+  warrantyChoice  WarrantyChoice?
+  warrantyReason  String?
+  trackingType    TrackingType // the product's when the line was first made: a draft keeps its rule if the product's changes
+  creditNoteItems CreditNoteItem[]
+  creator         User?            @relation("InvoiceItemCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
+  createdBy       String?
+  createdAt       DateTime         @default(now()) @db.Timestamptz(3)
+  modifier        User?            @relation("InvoiceItemModifiedBy", fields: [modifiedBy], references: [id], onDelete: SetNull)
+  modifiedBy      String?
+  modifiedAt      DateTime?        @db.Timestamptz(3)
+  isDeleted       Boolean          @default(false)
 
   @@index([invoiceId, lineNo])
   @@index([productId])
@@ -1223,21 +1267,22 @@ model InvoiceItem {
 // pick is undone (taken off the draft, the draft's line changed, or the invoice cancelled); the row stays as history.
 // createdBy is who scanned it.
 model InvoiceSerialItem {
-  id           Int        @id @default(autoincrement())
-  invoiceId    Int
-  invoice      Invoice    @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
-  productId    String
-  product      Product    @relation(fields: [productId], references: [id], onDelete: Restrict)
-  serialItemId Int
-  serialItem   SerialItem @relation(fields: [serialItemId], references: [id], onDelete: Restrict)
-  releasedAt   DateTime?  @db.Timestamptz(3)
-  creator      User?      @relation("InvoiceSerialItemCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
-  createdBy    String?
-  createdAt    DateTime   @default(now()) @db.Timestamptz(3)
-  modifier     User?      @relation("InvoiceSerialItemModifiedBy", fields: [modifiedBy], references: [id], onDelete: SetNull)
-  modifiedBy   String?
-  modifiedAt   DateTime?  @db.Timestamptz(3)
-  isDeleted    Boolean    @default(false)
+  id              Int                    @id @default(autoincrement())
+  invoiceId       Int
+  invoice         Invoice                @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  productId       String
+  product         Product                @relation(fields: [productId], references: [id], onDelete: Restrict)
+  serialItemId    Int
+  serialItem      SerialItem             @relation(fields: [serialItemId], references: [id], onDelete: Restrict)
+  releasedAt      DateTime?              @db.Timestamptz(3)
+  creditNoteUnits CreditNoteSerialItem[]
+  creator         User?                  @relation("InvoiceSerialItemCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
+  createdBy       String?
+  createdAt       DateTime               @default(now()) @db.Timestamptz(3)
+  modifier        User?                  @relation("InvoiceSerialItemModifiedBy", fields: [modifiedBy], references: [id], onDelete: SetNull)
+  modifiedBy      String?
+  modifiedAt      DateTime?              @db.Timestamptz(3)
+  isDeleted       Boolean                @default(false)
 
   @@index([invoiceId])
   @@index([serialItemId])
@@ -1283,7 +1328,7 @@ model DeliveryNote {
   dispatchDate        DateTime?          @db.Date
   deliveryMethod      String?
   deliveredAt         DateTime?          @db.Timestamptz(3) // required once delivered: DeliveryNote_delivered_check
-  deliveredById       String?
+  deliveredById       String? // required then too, except on an imported note: the old system kept no person
   deliveredBy         User?              @relation("DeliveryNoteDeliveredBy", fields: [deliveredById], references: [id], onDelete: Restrict)
   // Only a draft is cancelled (an issued note moved goods); its invoice keeps its stock committed.
   cancelReason        String?
@@ -1307,6 +1352,124 @@ model DeliveryNote {
   @@index([warehouseId])
   @@index([deliveryNoteNumber(ops: raw("gin_trgm_ops"))], type: Gin, map: "DeliveryNote_deliveryNoteNumber_trgm_idx") // overview searches (`contains`)
   @@index([branchId])
+}
+
+// ─── Credit notes (modules/sales/credit-notes, docs/decisions/credit-notes.md) ────────────────────────────────────────
+
+enum CreditNoteType {
+  goodsReturn // goods came back into warehouseId
+  amountOnly // a price correction: nothing moves
+}
+
+enum CreditNoteStatus {
+  pending // waits for approval; already counts towards what can still be credited
+  approved // stock, units and money count from here; never changed or cancelled
+  rejected // can be corrected and submitted again; counts for nothing
+  cancelled // while pending or rejected; an imported one was cancelled in the old system
+}
+
+// What a customer gets back on one finalized invoice. Its amounts are shares of the invoice's stored ones
+// (#money/creditAmounts.ts), except on an imported old note, which keeps its own.
+model CreditNote {
+  id               Int              @id @default(autoincrement())
+  creditNoteNumber String           @unique // CN26DEC01000001 (modules/system/numbers); old GPTCN-1
+  type             CreditNoteType
+  status           CreditNoteStatus
+  invoiceId        Int
+  invoice          Invoice          @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  customerId       String // the invoice's
+  customer         Customer         @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  warehouseId      Int? // goodsReturn: where the goods came back; NULL on an imported one (its stock came with the old figures)
+  warehouse        Warehouse?       @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+  reason           String? // why the customer is credited; imported ones have none
+  subtotal         Decimal          @db.Decimal(14, 2)
+  discountTotal    Decimal          @db.Decimal(14, 2)
+  taxTotal         Decimal          @db.Decimal(14, 2)
+  grandTotal       Decimal          @db.Decimal(14, 2)
+  approver         User?            @relation("CreditNoteApprovedBy", fields: [approvedBy], references: [id], onDelete: Restrict)
+  approvedBy       String? // NULL on an imported one whose approver isn't known
+  approvedAt       DateTime?        @db.Timestamptz(3) // the printed date, and the day reports count it; an imported one's old date
+  canceller        User?            @relation("CreditNoteCancelledBy", fields: [cancelledBy], references: [id], onDelete: Restrict)
+  cancelledBy      String?
+  cancelledAt      DateTime?        @db.Timestamptz(3)
+  cancelReason     String?
+  items            CreditNoteItem[]
+  stockMovements   StockMovement[]
+  isImported       Boolean          @default(false) // from the old system: read only, moved no stock here
+  requestKey       String?          @unique // the create request's Idempotency-Key, so a repeated create returns this document (platform/http/requestKey.ts)
+  branchId         Int // the branch of the user who made it; never changes. Reports go by the invoice's branch
+  branch           Branch           @relation("CreditNoteBranch", fields: [branchId], references: [id], onDelete: Restrict)
+  creator          User?            @relation("CreditNoteCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
+  createdBy        String?
+  createdAt        DateTime         @default(now()) @db.Timestamptz(3)
+  modifier         User?            @relation("CreditNoteModifiedBy", fields: [modifiedBy], references: [id], onDelete: SetNull)
+  modifiedBy       String?
+  modifiedAt       DateTime?        @db.Timestamptz(3)
+  isDeleted        Boolean          @default(false)
+
+  @@index([status, id]) // the list: filtered by status, newest first
+  @@index([invoiceId])
+  @@index([customerId])
+  @@index([warehouseId])
+  @@index([branchId])
+  @@index([approvedAt]) // reports
+  @@index([approvedBy])
+  @@index([cancelledBy])
+  @@index([creditNoteNumber(ops: raw("gin_trgm_ops"))], type: Gin, map: "CreditNote_creditNoteNumber_trgm_idx") // `contains` searches
+}
+
+model CreditNoteItem {
+  id              Int                    @id @default(autoincrement())
+  creditNoteId    Int
+  creditNote      CreditNote             @relation(fields: [creditNoteId], references: [id], onDelete: Restrict)
+  lineNo          Int // display order, 1, 2, 3, …
+  invoiceItemId   Int? // the invoice line credited; NULL for the invoice's service charge, or an imported line whose product isn't on the invoice
+  invoiceItem     InvoiceItem?           @relation(fields: [invoiceItemId], references: [id], onDelete: Restrict)
+  isServiceCharge Boolean                @default(false) // credits the invoice's service charge, which is no line of it
+  productId       String? // NULL only for the service charge
+  product         Product?               @relation(fields: [productId], references: [id], onDelete: Restrict)
+  description     String
+  quantity        Decimal                @db.Decimal(12, 2) // units returned; 0 on an amountOnly note (an imported one keeps the quantity the old note was priced on: nothing came back)
+  unitPrice       Decimal                @db.Decimal(14, 2) // the invoice line's, to read; amounts are never worked out from it
+  taxRate         Decimal                @db.Decimal(5, 2)
+  subtotal        Decimal                @db.Decimal(14, 2)
+  discountAmount  Decimal                @db.Decimal(14, 2)
+  taxAmount       Decimal                @db.Decimal(14, 2)
+  lineTotal       Decimal                @db.Decimal(14, 2)
+  serialItems     CreditNoteSerialItem[]
+  creator         User?                  @relation("CreditNoteItemCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
+  createdBy       String?
+  createdAt       DateTime               @default(now()) @db.Timestamptz(3)
+  modifier        User?                  @relation("CreditNoteItemModifiedBy", fields: [modifiedBy], references: [id], onDelete: SetNull)
+  modifiedBy      String?
+  modifiedAt      DateTime?              @db.Timestamptz(3)
+  isDeleted       Boolean                @default(false)
+
+  @@index([creditNoteId, lineNo])
+  @@index([invoiceItemId])
+  @@index([productId])
+}
+
+// A returned unit. Its invoice pick is kept too, so the invoice still shows the unit once the pick is released.
+model CreditNoteSerialItem {
+  id                  Int                @id @default(autoincrement())
+  creditNoteItemId    Int
+  creditNoteItem      CreditNoteItem     @relation(fields: [creditNoteItemId], references: [id], onDelete: Restrict)
+  serialItemId        Int
+  serialItem          SerialItem         @relation(fields: [serialItemId], references: [id], onDelete: Restrict)
+  invoiceSerialItemId Int? // NULL when the unit has no pick on the invoice (imported)
+  invoiceSerialItem   InvoiceSerialItem? @relation(fields: [invoiceSerialItemId], references: [id], onDelete: Restrict)
+  creator             User?              @relation("CreditNoteSerialItemCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
+  createdBy           String?
+  createdAt           DateTime           @default(now()) @db.Timestamptz(3)
+  modifier            User?              @relation("CreditNoteSerialItemModifiedBy", fields: [modifiedBy], references: [id], onDelete: SetNull)
+  modifiedBy          String?
+  modifiedAt          DateTime?          @db.Timestamptz(3)
+  isDeleted           Boolean            @default(false)
+
+  @@index([creditNoteItemId])
+  @@index([serialItemId])
+  @@index([invoiceSerialItemId])
 }
 
 // Document number sequences for every screen: the last value given per sequence code (IN, IN.draft, QT, …), period
@@ -1473,8 +1636,8 @@ model InternalRequisitionItem {
   lineNo                Int // display order, 1, 2, 3, …
   productId             String
   product               Product             @relation(fields: [productId], references: [id], onDelete: Restrict)
-  quantity              Int // the order quantity, whole units, at least 1
-  stockInHand           Int // Product.stockInHand at the time
+  quantity              Decimal             @db.Decimal(12, 2) // the order quantity, above 0
+  stockInHand           Decimal             @db.Decimal(12, 2) // Product.stockInHand at the time
   creator               User?               @relation("InternalRequisitionItemCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
   createdBy             String?
   createdAt             DateTime            @default(now()) @db.Timestamptz(3)
@@ -1556,7 +1719,7 @@ model PurchaseOrderItem {
   lineNo          Int // display order, 1, 2, 3, …
   productId       String
   product         Product       @relation(fields: [productId], references: [id], onDelete: Restrict)
-  quantity        Int // whole units, at least 1; starts as the IR line's quantity
+  quantity        Decimal       @db.Decimal(12, 2) // above 0; starts as the IR line's quantity
   unitPrice       Decimal       @db.Decimal(14, 2) // the supplier's price, more than 0
   discountType    DiscountType  @default(none)
   discountValue   Decimal       @default(0) @db.Decimal(14, 2)
@@ -1577,16 +1740,22 @@ model PurchaseOrderItem {
   @@index([productId])
 }
 
-// docs/decisions/document-lifecycles.md. draft (deliveries entered, nothing in stock) → partiallyCompleted (the user
-// marks it: what was entered goes into stock; still editable) → completed | completedIncomplete (final, the second with
-// a reason). Only a draft can be cancelled: a GRN that put goods in stock is corrected by a return. No approval.
+// docs/decisions/document-lifecycles.md. draft (deliveries entered, nothing in stock) → pending (submitted for approval)
+// → approved | rejected (editing a rejected one makes it a draft again) → partiallyCompleted (the user marks it: what
+// was entered goes into stock; still editable, no second approval) → completed | completedIncomplete (final, the second
+// with a reason). When GRNs don't need approval a draft goes straight into stock, with an automatic Approval. It can be
+// cancelled only before goods are in stock: after that it is corrected by a return. Who decided, when and why: Approval
+// rows (screen GOODS_RECEIVED_NOTES).
 // Missing serial numbers are a derived flag (missesSerials), not a status.
 enum GoodsReceivedNoteStatus {
   draft
+  pending // submitted, waiting for approval; nothing in stock
+  approved // its goods may go into stock; nothing in stock yet
+  rejected
   partiallyCompleted
   completed
   completedIncomplete // finished with goods still short, with incompleteReason
-  cancelled // cancelled while draft
+  cancelled // cancelled before anything was in stock
 }
 
 // The goods received against one order (a local IR's approved purchase order, or an approved international IR, which
@@ -1641,8 +1810,8 @@ model GoodsReceivedNoteItem {
   lineNo              Int // display order, as on the order
   productId           String
   product             Product                         @relation(fields: [productId], references: [id], onDelete: Restrict)
-  orderedQuantity     Int // the order line's quantity, copied; printed as "Ordered Qty"
-  receivedQuantity    Int                             @default(0) // Σ its deliveries
+  orderedQuantity     Decimal                         @db.Decimal(12, 2) // the order line's quantity, copied; printed as "Ordered Qty"
+  receivedQuantity    Decimal                         @default(0) @db.Decimal(12, 2) // Σ its deliveries
   deliveryItems       GoodsReceivedNoteDeliveryItem[]
   excessReason        String? // why more than ordered arrived; required while receivedQuantity > orderedQuantity
   creator             User?                           @relation("GoodsReceivedNoteItemCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
@@ -1700,7 +1869,7 @@ model GoodsReceivedNoteDeliveryItem {
   delivery                GoodsReceivedNoteDelivery @relation(fields: [deliveryId], references: [id], onDelete: Restrict)
   productId               String
   product                 Product                   @relation(fields: [productId], references: [id], onDelete: Restrict)
-  quantity                Int
+  quantity                Decimal                   @db.Decimal(12, 2)
   remarks                 String?
   goodsReceivedNoteItemId Int
   goodsReceivedNoteItem   GoodsReceivedNoteItem     @relation(fields: [goodsReceivedNoteItemId], references: [id], onDelete: Restrict)
@@ -1786,9 +1955,9 @@ model StockTransferItem {
   lineNo           Int // display order, 1, 2, 3, …
   productId        String
   product          Product                     @relation(fields: [productId], references: [id], onDelete: Restrict)
-  quantity         Int // to move
-  sentQuantity     Int                         @default(0) // Σ its shipments
-  receivedQuantity Int                         @default(0) // Σ its receipts
+  quantity         Decimal                     @db.Decimal(12, 2) // to move
+  sentQuantity     Decimal                     @default(0) @db.Decimal(12, 2) // Σ its shipments
+  receivedQuantity Decimal                     @default(0) @db.Decimal(12, 2) // Σ its receipts
   invoiceId        Int?
   invoice          Invoice?                    @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
   shipmentItems    StockTransferShipmentItem[]
@@ -1835,7 +2004,7 @@ model StockTransferShipmentItem {
   shipment            StockTransferShipment @relation(fields: [shipmentId], references: [id], onDelete: Restrict)
   stockTransferItemId Int
   stockTransferItem   StockTransferItem     @relation(fields: [stockTransferItemId], references: [id], onDelete: Restrict)
-  quantity            Int
+  quantity            Decimal               @db.Decimal(12, 2)
   creator             User?                 @relation("StockTransferShipmentItemCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
   createdBy           String?
   createdAt           DateTime              @default(now()) @db.Timestamptz(3)
@@ -1877,7 +2046,7 @@ model StockTransferReceiptItem {
   receipt             StockTransferReceipt @relation(fields: [receiptId], references: [id], onDelete: Restrict)
   stockTransferItemId Int
   stockTransferItem   StockTransferItem    @relation(fields: [stockTransferItemId], references: [id], onDelete: Restrict)
-  quantity            Int
+  quantity            Decimal              @db.Decimal(12, 2)
   creator             User?                @relation("StockTransferReceiptItemCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
   createdBy           String?
   createdAt           DateTime             @default(now()) @db.Timestamptz(3)
@@ -2051,6 +2220,7 @@ model Repair {
   parts                RepairPart[]
   picks                RepairSerialItem[]
   events               RepairJobEvent[]
+  quotations           Quotation[] // its repair quotations: at most one is open
   invoices             Invoice[] // its repair invoices: at most one isn't cancelled
   requestKey           String?            @unique // the create request's Idempotency-Key, so a repeated create returns this document (platform/http/requestKey.ts)
   branchId             Int // the branch of the user who made it; never changes
@@ -2082,7 +2252,7 @@ model RepairPart {
   product      Product      @relation(fields: [productId], references: [id], onDelete: Restrict)
   warehouseId  Int
   warehouse    Warehouse    @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
-  quantity     Int // > 0
+  quantity     Decimal      @db.Decimal(12, 2) // > 0
   trackingType TrackingType // the product's when the part was first added: the repair keeps its rule if the product's changes
   creator      User?        @relation("RepairPartCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
   createdBy    String?
@@ -2137,6 +2307,11 @@ enum RepairJobAction {
   paymentConfirmed // the repair invoice's payment confirmed
   creditConfirmed // the repair invoice's credit confirmed
   confirmationUndone // the repair invoice back to draft
+  quotationCreated // its repair quotation (modules/after-sales/repair-quotations); the steps below are that quotation's
+  quotationPaymentConfirmed
+  quotationCreditConfirmed
+  quotationConfirmationUndone // back to active
+  quotationCancelled // with a reason
 }
 
 // The history of a repair job, appended and never edited: who did what, when, the job's status before and after, and
@@ -2187,6 +2362,11 @@ enum TroubleshootAction {
   issued // its delivery note issued
   invoiceCancelled // the reason in detail; a finalized one's cancel is Reverse issue
   cancelled
+  quotationCreated // its warranty quotation (modules/after-sales/warranty-quotations); the steps below are that quotation's
+  quotationPaymentConfirmed
+  quotationCreditConfirmed
+  quotationConfirmationUndone // back to active
+  quotationCancelled // the reason in detail
 }
 
 enum TroubleshootGridPhase {
@@ -2280,6 +2460,7 @@ model Troubleshoot {
   events                TroubleshootEvent[]
   faultyUnitReceived    Boolean                 @default(false) // the old Issue Replacement's two ticks, set with the warranty invoice
   letterReceived        Boolean                 @default(false) // the customer's signed acceptance letter
+  quotations            Quotation[]             @relation("WarrantyClaimQuotations") // its warranty quotations; one at most is open
   invoices              Invoice[]               @relation("WarrantyClaimInvoices") // its warranty invoices; one at most isn't cancelled
   requestKey            String?                 @unique // the create request's Idempotency-Key, so a repeated create returns this document (platform/http/requestKey.ts)
   branchId              Int // the branch of the user who made it; never changes
@@ -2320,6 +2501,87 @@ model TroubleshootEvent {
   isDeleted      Boolean             @default(false)
 
   @@index([troubleshootId, id])
+}
+
+// ─── Payment receipts ───
+
+enum PaymentReceiptMethod {
+  cash
+  cheque
+  bankTransfer
+}
+
+// Money a customer paid, imported from the old system for a report. No screen or route makes or changes one.
+// A receipt may name several invoices or quotations, or none. The old system never recorded how much of it paid which
+// one, so there is no amount per invoice: never work out what an invoice still owes from these.
+// Hand-written CHECKs: PaymentReceipt_amount_check (above 0) and PaymentReceipt_date_check (both dates from 2022, the
+// old system's first year, to 2099, so a mistyped year is refused).
+model PaymentReceipt {
+  id                   Int                       @id @default(autoincrement())
+  paymentReceiptNumber String                    @unique // CGP-52
+  customerId           String
+  customer             Customer                  @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  receiptDate          DateTime                  @db.Date
+  paymentMethod        PaymentReceiptMethod
+  amount               Decimal                   @db.Decimal(14, 2)
+  bank                 String?
+  chequeNumber         String?
+  chequeDate           DateTime?                 @db.Date
+  bankReference        String?
+  remarks              String?
+  invoices             PaymentReceiptInvoice[]
+  quotations           PaymentReceiptQuotation[]
+  branchId             Int // the branch of the user who made it; never changes
+  branch               Branch                    @relation("PaymentReceiptBranch", fields: [branchId], references: [id], onDelete: Restrict)
+  creator              User?                     @relation("PaymentReceiptCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
+  createdBy            String?
+  createdAt            DateTime                  @default(now()) @db.Timestamptz(3)
+  modifier             User?                     @relation("PaymentReceiptModifiedBy", fields: [modifiedBy], references: [id], onDelete: SetNull)
+  modifiedBy           String?
+  modifiedAt           DateTime?                 @db.Timestamptz(3)
+  isDeleted            Boolean                   @default(false)
+
+  @@index([customerId])
+  @@index([receiptDate])
+  @@index([branchId])
+}
+
+// An invoice a payment receipt names.
+model PaymentReceiptInvoice {
+  id               Int            @id @default(autoincrement())
+  paymentReceiptId Int
+  paymentReceipt   PaymentReceipt @relation(fields: [paymentReceiptId], references: [id], onDelete: Restrict)
+  invoiceId        Int
+  invoice          Invoice        @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  creator          User?          @relation("PaymentReceiptInvoiceCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
+  createdBy        String?
+  createdAt        DateTime       @default(now()) @db.Timestamptz(3)
+  modifier         User?          @relation("PaymentReceiptInvoiceModifiedBy", fields: [modifiedBy], references: [id], onDelete: SetNull)
+  modifiedBy       String?
+  modifiedAt       DateTime?      @db.Timestamptz(3)
+  isDeleted        Boolean        @default(false)
+
+  @@unique([paymentReceiptId, invoiceId])
+  @@index([invoiceId])
+}
+
+// A quotation a payment receipt names (paid before it was invoiced).
+model PaymentReceiptQuotation {
+  id               Int            @id @default(autoincrement())
+  paymentReceiptId Int
+  paymentReceipt   PaymentReceipt @relation(fields: [paymentReceiptId], references: [id], onDelete: Restrict)
+  quotationId      Int
+  quotation        Quotation      @relation(fields: [quotationId], references: [id], onDelete: Restrict)
+  creator          User?          @relation("PaymentReceiptQuotationCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
+  createdBy        String?
+  createdAt        DateTime       @default(now()) @db.Timestamptz(3)
+  modifier         User?          @relation("PaymentReceiptQuotationModifiedBy", fields: [modifiedBy], references: [id], onDelete: SetNull)
+  modifiedBy       String?
+  modifiedAt       DateTime?      @db.Timestamptz(3)
+  isDeleted        Boolean        @default(false)
+
+  @@unique([paymentReceiptId, quotationId])
+  @@index([quotationId])
 }
 
 // ─── Product sync with Contentful (modules/master-data/product-sync) ────────────────────────────────────────────────────────────

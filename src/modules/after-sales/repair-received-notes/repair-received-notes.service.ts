@@ -9,6 +9,7 @@ import { nextDocumentNumber } from "#modules/system/numbers/numbers.service.js"
 import { assertReferencesFit, referenceNumbers, unitSaleProblem } from "#modules/sales/quotations/quotations.service.references.js"
 import { holdParts, releaseParts, releasePicks, repairParts, returnParts } from "#modules/after-sales/repairs/repairs.service.parts.js"
 import { assertNotInvoiced } from "#modules/after-sales/repairs/repairs.service.js"
+import { assertNoOpenQuotation } from "#modules/after-sales/repair-quotations/repair-quotations.service.invoice.js"
 import { ItemAlreadyInRepairError, RepairReceivedNoteStatusError } from "./repair-received-notes.errors.js"
 import { jobHistory, recordJobEvent, statusCancelledAt } from "./repair-received-notes.service.history.js"
 import { allows, customerProblems, OPEN_STATUSES, reopenStatus, requesterProblems } from "./repair-received-notes.rules.js"
@@ -222,7 +223,8 @@ export async function confirmRepair(id: number, actor: Actor) {
 /**
  * Cancels the whole job, with a reason (plan D20): the note, and its repair if made. A completed repair's used parts come
  * back on hand first; then every held part is given back and its scanned units are freed. A job whose repair has an
- * invoice that isn't cancelled is refused (409 REPAIR_INVOICED): the invoice is cancelled first. Cancelling one whose
+ * invoice that isn't cancelled is refused (409 REPAIR_INVOICED): the invoice is cancelled first; so is one whose repair
+ * has an open quotation (409 QUOTATION_OPEN), which the customer may have paid. Cancelling one whose
  * repair is completed (its parts already left stock) is a guard (REPAIR_RECEIVED_NOTES.CANCEL_COMPLETED, D27).
  */
 export async function cancelJob(id: number, reason: string, actor: Actor, granted: readonly PermissionKey[]) {
@@ -230,7 +232,10 @@ export async function cancelJob(id: number, reason: string, actor: Actor, grante
     const note = await lockNote(tx, id)
     if (!allows("cancel", note.status)) throw new RepairReceivedNoteStatusError(note.repairReceivedNoteNumber, note.status, "cancelled")
     const repair = await lockRepairOf(tx, id)
-    if (repair) await assertNotInvoiced(tx, repair)
+    if (repair) {
+      await assertNotInvoiced(tx, repair)
+      await assertNoOpenQuotation(tx, { repairId: repair.id }, repair.repairNumber, "cancel the quotation first")
+    }
     if (repair?.status === "completed" && !granted.includes("REPAIR_RECEIVED_NOTES.CANCEL_COMPLETED")) {
       throw new ForbiddenError(
         "REPAIR_RECEIVED_NOTES.CANCEL_COMPLETED",

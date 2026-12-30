@@ -9,10 +9,15 @@
 export const APPROVAL_SCREENS = {
   INTERNAL_REQUISITIONS: "Internal requisitions",
   PURCHASE_ORDERS: "Purchase orders",
+  // Approved once, before the first goods go into stock; submitting is its own action, not the save
+  // (modules/procurement/goods-received-notes/goods-received-notes.service.approval.ts).
+  GOODS_RECEIVED_NOTES: "Goods received notes",
   STOCK_TRANSFERS: "Stock transfers",
   // Not a document's approval but its cancellation's: an invoice stays as it is while a request waits, and approving it
   // cancels the invoice (modules/sales/invoices/invoices.service.ts). Its permissions are INVOICES.APPROVE_CANCEL and REJECT_CANCEL.
   INVOICE_CANCELLATIONS: "Invoice cancellations",
+  // Credits a customer, and brings returned goods back into stock (modules/sales/credit-notes).
+  CREDIT_NOTES: "Credit notes",
   // Stock changed by hand, with no document behind it: a pending StockAdjustment moves no stock until approved
   // (modules/master-data/products/products.service.adjustments.ts).
   STOCK_ADJUSTMENTS: "Stock adjustments",

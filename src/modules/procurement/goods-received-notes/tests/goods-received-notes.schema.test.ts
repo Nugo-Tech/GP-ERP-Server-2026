@@ -22,7 +22,7 @@ describe("deliveryBody", () => {
     ["nothing received", { ...base, items: [line("PROD000001", 0), line("PROD000002", 0)] }],
     ["a product twice", { ...base, items: [line("PROD000001"), line("PROD000001")] }],
     ["a negative quantity", { ...base, items: [line("PROD000001", -1)] }],
-    ["a part of a unit", { ...base, items: [line("PROD000001", 1.5)] }],
+    ["more than 2 decimals", { ...base, items: [line("PROD000001", 1.505)] }],
     ["no warehouse", { items: [line("PROD000001")] }],
     ["a blank supplier invoice number", { ...base, supplierInvoiceNumber: " ", items: [line("PROD000001")] }],
     ["a blank excess reason", { ...base, items: [line("PROD000001", 1, { excessReason: " " })] }],

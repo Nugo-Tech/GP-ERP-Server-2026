@@ -10,13 +10,12 @@ const schema = z.object({
   PORT: z.coerce.number().int().positive().default(3000),
   LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]).default("info"),
   DATABASE_URL: z.url(),
-  REDIS_URL: z.url(),
   // Comma-separated origins allowed to call the API with the session cookie
   CORS_ORIGIN: z.string().default("http://localhost:5173"),
   PRISMA_LOG_QUERIES: z.stringbool().default(false),
   CACHE_TTL_SECONDS: z.coerce.number().int().positive().default(3600),
 
-  // Sessions: a random id in an httpOnly cookie, session data in Redis. Expiry slides with every request.
+  // Sessions: a random id in an httpOnly cookie, session data in the Session table. Expiry slides with every request.
   SESSION_COOKIE_NAME: z.string().default("sid"),
   SESSION_TTL_SECONDS: z.coerce.number().int().positive().default(8 * 60 * 60),
   // "lax" works when frontend and API share a site (e.g. app.example.com + api.example.com, or localhost:5173 + localhost:3000).

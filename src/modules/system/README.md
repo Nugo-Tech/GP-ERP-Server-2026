@@ -4,7 +4,7 @@
 |---|---|---|---|
 | `auth/` | `/api/v1/auth` (`/login`, `/logout`, `/me`) | `pages/Login`, `app/auth.ts` | sign in and out; who is signed in, with their permissions |
 | `events/` | `/api/v1/events` | `app/liveEvents.ts` | the one live stream (server-sent events) every open screen listens to |
-| `health/` | `/api/v1/health` | none | `db` and `redis` status (`ok`, `degraded`, `down`) |
+| `health/` | `/api/v1/health` | none | `db` status (`ok`, `down`) |
 | `numbers/` | none | none | `nextDocumentNumber(tx, type, branchId, { draft })`: every document's number |
 
 No stock or money here.

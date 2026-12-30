@@ -1,11 +1,14 @@
-import { Prisma, type TroubleshootStatus } from "#generated/prisma/client.js"
+import { Prisma, type TroubleshootAction, type TroubleshootStatus } from "#generated/prisma/client.js"
 import { db } from "#core/db.js"
-import { NotFoundError } from "#http/errors.js"
+import { BadRequestError, ForbiddenError, NotFoundError } from "#http/errors.js"
 import type { Actor } from "#security/auth.plugin.js"
+import type { PermissionKey } from "#security/permissions.js"
+import { assertActiveCustomer } from "#modules/sales/invoices/invoices.service.js"
 import { moveUnitIfStill } from "#modules/warehouse/serial-items/serial-items.service.units.js"
+import { LIVE_STATUSES } from "./warranty-invoices.rules.js"
 
-// The warranty claim behind a warranty invoice: locked before its invoice (claim, invoice, then products and units),
-// and every step written to its history.
+// The warranty claim behind a warranty invoice and a warranty quotation (modules/after-sales/warranty-quotations): locked
+// before its document (claim, quotation, invoice, then products and units), and every step written to its history.
 
 export type Tx = Prisma.TransactionClient
 
@@ -48,6 +51,8 @@ export async function lockInvoice(tx: Tx, id: number) {
       draftNumber: true,
       invoiceNumber: true,
       branchId: true,
+      quotation: { select: { quotationNumber: true } },
+      customerId: true,
       serviceCharge: true,
       serviceTaxRate: true,
       grandTotal: true,
@@ -89,11 +94,41 @@ export async function markFaultyUnit(tx: Tx, claim: Claim, to: "replaced" | "sol
 export async function recordClaim(
   tx: Tx,
   claim: { id: number; status: TroubleshootStatus },
-  action: "invoiceCreated" | "paymentConfirmed" | "creditConfirmed" | "confirmationUndone" | "invoiced" | "issued" | "invoiceCancelled",
+  action: Exclude<TroubleshootAction, "created" | "replacementConfirmed" | "emailSent" | "feeSet" | "cancelled">, // those are the claim's own steps
   to: TroubleshootStatus,
   actor: Actor,
   detail: string | null,
 ) {
   await tx.troubleshoot.update({ where: { id: claim.id }, data: { status: to, modifiedBy: actor.id, modifiedAt: new Date() } })
   await tx.troubleshootEvent.create({ data: { troubleshootId: claim.id, action, fromStatus: claim.status, toStatus: to, detail, createdBy: actor.id } })
+}
+
+/** The claim's invoice that isn't cancelled, or null. */
+export function liveInvoiceOf(tx: Tx, troubleshootId: number) {
+  return tx.invoice.findFirst({ where: { warrantyClaimId: troubleshootId, status: { in: [...LIVE_STATUSES] } }, select: { draftNumber: true, invoiceNumber: true } })
+}
+
+/** 403 when the change alters the fee and the user may not (`key`: the invoice's or the quotation's CHANGE_FEE). */
+export function assertFeeAllowed(changing: boolean, key: PermissionKey, granted: readonly PermissionKey[]) {
+  if (changing && !granted.includes(key)) {
+    throw new ForbiddenError(key, "You may not change the fee or its VAT: the troubleshoot's fee is kept. Ask someone who may")
+  }
+}
+
+/**
+ * Who gets the replacement: a GP claim's customer (the unit was sold to them; another is refused), or for a non-GP
+ * claim the customer picked (required).
+ */
+export async function customerFor(claim: Claim, customerId: string | undefined) {
+  if (claim.customerId !== null) {
+    if (customerId !== undefined && customerId !== claim.customerId) {
+      throw new BadRequestError("A GP claim's replacement goes to the claim's customer", { fields: { customerId: "The claim's customer" } })
+    }
+    return claim.customerId
+  }
+  if (customerId === undefined) {
+    throw new BadRequestError("Pick the customer: a non-GP claim's customer has no customer record yet", { fields: { customerId: "Required" } })
+  }
+  await assertActiveCustomer(customerId)
+  return customerId
 }

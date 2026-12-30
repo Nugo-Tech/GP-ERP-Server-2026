@@ -1,4 +1,4 @@
-import type { Prisma } from "#generated/prisma/client.js"
+import { Prisma } from "#generated/prisma/client.js"
 import { db } from "#core/db.js"
 import { BadRequestError, ForbiddenError, NotFoundError } from "#http/errors.js"
 import { paginate, searchWords } from "#http/pagination.js"
@@ -6,6 +6,8 @@ import type { Actor } from "#security/auth.plugin.js"
 import type { PermissionKey } from "#security/permissions.js"
 import { dropdownUsers, isDropdownUser } from "#modules/admin/dropdowns/dropdowns.service.js"
 import { isApprovalRequired, listApprovals, recordApproval } from "#modules/admin/approvals/approvals.service.js"
+import { liveCreditNoteStatuses } from "#modules/sales/credit-notes/credit-notes.rules.js"
+import { RepairQuotationError, WarrantyQuotationError } from "#modules/sales/quotations/quotations.errors.js"
 import { nextDocumentNumber } from "#modules/system/numbers/numbers.service.js"
 import { checkExpectedTotal } from "#money/cents.js"
 import { getSettings, today } from "#modules/admin/settings/settings.service.js"
@@ -26,7 +28,7 @@ import {
   WarrantyInvoiceError,
 } from "./invoices.errors.js"
 import { buildLines, quotationVat, settingsVat, trackingTypesOnDraft } from "./invoices.service.lines.js"
-import { addMonths, assertPayment, cancelledInvoiceStatuses, cancelledStatusOf, editableStatuses, sameGoods } from "./invoices.rules.js"
+import { addMonths, assertPayment, cancelledInvoiceStatuses, cancelledStatusOf, editableStatuses, sameGoods, shownPicks } from "./invoices.rules.js"
 import { assertSerialsScanned, backToDraft, releasePicksBeyondLines } from "./invoices.service.serials.js"
 import { assertStock, cancelSaleStock, finalizeStock } from "./invoices.service.stock.js"
 import type { CreateDirectInvoiceBody, CreateInvoiceBody, ListInvoicesQuery, UpdateInvoiceBody } from "./invoices.schema.js"
@@ -83,10 +85,11 @@ const detailInclude = {
   },
   // The units scanned for the serial-tracked lines (picked on the draft, sold once finalized).
   serialPicks: {
-    where: { releasedAt: null, isDeleted: false },
+    where: shownPicks,
     orderBy: { id: "asc" },
     select: {
       productId: true,
+      releasedAt: true,
       serialItem: {
         select: {
           id: true,
@@ -114,6 +117,11 @@ const detailInclude = {
     },
   },
   deliveryNotes: { orderBy: { id: "desc" }, select: { id: true, deliveryNoteNumber: true, status: true } },
+  creditNotes: {
+    where: { isDeleted: false },
+    orderBy: { id: "asc" },
+    select: { id: true, creditNoteNumber: true, type: true, status: true, grandTotal: true, createdAt: true, approvedAt: true },
+  },
   creator: person,
   finalizer: person,
   canceller: person,
@@ -174,8 +182,16 @@ export async function getInvoice(id: number) {
   // invoice) which one to open.
   if (invoice.repairId !== null) throw new RepairInvoiceError(id)
   if (invoice.warrantyClaimId !== null) throw new WarrantyInvoiceError(id)
-  const { deliveryNotes, ...rest } = invoice
-  return { ...rest, deliveryNote: deliveryNotes[0] ?? null, cancelApprovals: await listApprovals(CANCEL_SCREEN, id) }
+  const { deliveryNotes, serialPicks, ...rest } = invoice
+  const credited = invoice.creditNotes.filter(({ status }) => liveCreditNoteStatuses.includes(status)).map((note) => note.grandTotal)
+  const left = invoice.grandTotal.sub(Prisma.Decimal.sum(0, ...credited))
+  return {
+    ...rest,
+    serialPicks: serialPicks.map(({ releasedAt, ...pick }) => ({ ...pick, isReturned: releasedAt !== null })),
+    leftToCredit: left.isNegative() ? new Prisma.Decimal(0) : left,
+    deliveryNote: deliveryNotes[0] ?? null,
+    cancelApprovals: await listApprovals(CANCEL_SCREEN, id),
+  }
 }
 
 /** The users who can be picked as the sales manager of an invoice made without a quotation (Admin → Dropdowns). */
@@ -192,6 +208,9 @@ export async function createInvoice({ quotationId, items, expectedGrandTotal, ..
     await tx.$executeRaw`SELECT 1 FROM "Quotation" WHERE id = ${quotationId} FOR UPDATE`
     const quotation = await tx.quotation.findUnique({ where: { id: quotationId } })
     if (!quotation || quotation.isDeleted) throw new NotFoundError("Quotation", String(quotationId))
+    // A repair's or claim's quotation is invoiced with its job or claim (POST /repair-invoices, /warranty-invoices).
+    if (quotation.type === "service") throw new RepairQuotationError(quotationId)
+    if (quotation.type === "warranty") throw new WarrantyQuotationError(quotationId)
     const live = await tx.invoice.findFirst({ where: { quotationId, status: { notIn: cancelledInvoiceStatuses } }, select: { id: true } })
     if (live || quotation.status === "invoiceCreated") throw new InvoiceExistsError(quotationId)
     if (quotation.status !== "paymentConfirmed" && quotation.status !== "creditConfirmed") {

@@ -1,25 +1,39 @@
 import { Prisma, type InvoiceStatus } from "#generated/prisma/client.js"
 import { db } from "#core/db.js"
-import { BadRequestError, ForbiddenError, NotFoundError } from "#http/errors.js"
+import { BadRequestError, ForbiddenError, NotFoundError, type AppError } from "#http/errors.js"
 import { paginate, searchWords } from "#http/pagination.js"
 import type { Actor } from "#security/auth.plugin.js"
 import type { PermissionKey } from "#security/permissions.js"
 import { assertPayment } from "#modules/sales/invoices/invoices.rules.js"
 import { releasePicksBeyondLines, releaseSerial, scanSerial } from "#modules/sales/invoices/invoices.service.serials.js"
-import { assertActiveCustomer, createDeliveryNote } from "#modules/sales/invoices/invoices.service.js"
+import { createDeliveryNote } from "#modules/sales/invoices/invoices.service.js"
 import { trackingTypesOnDraft } from "#modules/sales/invoices/invoices.service.lines.js"
 import { cancelStock, finalizeStock } from "#modules/sales/invoices/invoices.service.stock.js"
 import type { ScanSerialBody } from "#modules/sales/invoices/invoices.schema.js"
 import { nextDocumentNumber } from "#modules/system/numbers/numbers.service.js"
 import { ConfirmationMismatchError } from "#modules/after-sales/repair-invoices/repair-invoices.errors.js"
-import { confirmationProblem } from "#modules/after-sales/repair-invoices/repair-invoices.rules.js"
+import { canFinalize, confirmationProblem } from "#modules/after-sales/repair-invoices/repair-invoices.rules.js"
+import { QuotedInvoiceError } from "#modules/after-sales/repair-quotations/repair-quotations.errors.js"
+import { changesAgreed, quotedLine } from "#modules/after-sales/repair-quotations/repair-quotations.rules.js"
+import { assertNoOpenQuotation, markInvoiced, quotationToInvoice } from "#modules/after-sales/repair-quotations/repair-quotations.service.invoice.js"
 import { getSettings, today } from "#modules/admin/settings/settings.service.js"
 import { TroubleshootStatusError } from "#modules/after-sales/troubleshoots/troubleshoots.errors.js"
 import { allows, awaitingInvoice } from "#modules/after-sales/troubleshoots/troubleshoots.rules.js"
-import { claimRow, faultyWarrantyEnd, lockClaim, lockInvoice, markFaultyUnit, recordClaim, type Claim, type Tx } from "./warranty-invoices.service.claims.js"
+import {
+  assertFeeAllowed,
+  claimRow,
+  customerFor,
+  faultyWarrantyEnd,
+  liveInvoiceOf,
+  lockClaim,
+  lockInvoice,
+  markFaultyUnit,
+  recordClaim,
+  type Tx,
+} from "./warranty-invoices.service.claims.js"
 import { WarrantyChoiceError, WarrantyInvoiceExistsError, WarrantyInvoiceStatusError } from "./warranty-invoices.errors.js"
 import { buildLines, currentLines, feePricing } from "./warranty-invoices.service.lines.js"
-import { ALLOWED_FROM, canFinalize, changesFee, LIVE_STATUSES, OPEN_STATUSES, warrantyEnd, type warrantyInvoiceTotals } from "./warranty-invoices.rules.js"
+import { ALLOWED_FROM, changesFee, OPEN_STATUSES, warrantyEnd, type warrantyInvoiceTotals } from "./warranty-invoices.rules.js"
 import type { CreateWarrantyInvoiceBody, ListWarrantyInvoicesQuery, UpdateWarrantyInvoiceBody } from "./warranty-invoices.schema.js"
 import { documentMadeWith } from "#http/requestKey.js"
 
@@ -32,9 +46,10 @@ import { documentMadeWith } from "#http/requestKey.js"
 // invoice does (invoices.service.stock.ts, finalizeStock), and the claim becomes invoiced; issuing that note
 // (modules/sales/delivery-notes) issues the claim (issueWarrantyClaim) and marks the faulty unit replaced. Cancelling a
 // finalized one (Reverse issue) gives the stock and units back (cancelStock) and the claim goes back to waiting for its
-// invoice (awaitingInvoice).
-// Every step is in the claim's history, in one transaction (D9). Locks, in this order: the claim, the invoice, then the
-// products and units.
+// invoice (awaitingInvoice). It may be made from the claim's quotation (docs/plans/after-sales-quotations.md), whose
+// customer, products, fee and confirmation it then takes as they are.
+// Every step is in the claim's history, in one transaction (D9). Locks, in this order: the claim, the quotation, the
+// invoice, then the products and units.
 
 const person = { select: { id: true, name: true } } as const
 
@@ -51,6 +66,7 @@ const claimSummary = {
 const summaryInclude = {
   customer: { select: { id: true, code: true, name: true } },
   warrantyClaim: { select: claimSummary },
+  quotation: { select: { id: true, quotationNumber: true, status: true } },
   creator: person,
 } satisfies Prisma.InvoiceInclude
 
@@ -126,6 +142,7 @@ export async function listWarrantyInvoices({ q, since, status, ...page }: ListWa
             { customer: { OR: [{ code: contains }, { name: contains }] } },
             { warrantyClaim: { is: { troubleshootNumber: contains } } },
             { warrantyClaim: { is: { serialNumber: contains } } },
+            { quotation: { is: { quotationNumber: contains } } },
           ],
         }
       }),
@@ -167,10 +184,12 @@ export async function getWarrantyInvoice(id: number) {
 /**
  * A draft invoice for a claim confirmed for replacement, emailed or not (D28), without one (409 TROUBLESHOOT_STATUS, WARRANTY_INVOICE_EXISTS). The customer is
  * the claim's (a non-GP claim has none: required); the fee is the claim's unless sent. Refused (409) when a product
- * hasn't enough available; finalizing checks again.
+ * hasn't enough available; finalizing checks again. With `quotationId` the customer, fee and VAT are the quotation's,
+ * `lines` (its products and quantities) only choose each unit's warranty, and it starts confirmed as the quotation was;
+ * without, the claim can't have an open quotation (409 QUOTATION_OPEN).
  */
 export async function createWarrantyInvoice(
-  { troubleshootId, customerId, fee, addVat, lines, dueDate, faultyUnitReceived, letterReceived, ...data }: CreateWarrantyInvoiceBody,
+  { troubleshootId, quotationId, customerId, fee, addVat, lines, dueDate, faultyUnitReceived, letterReceived, ...data }: CreateWarrantyInvoiceBody,
   actor: Actor,
   granted: readonly PermissionKey[],
   requestKey?: string,
@@ -181,15 +200,25 @@ export async function createWarrantyInvoice(
     if (made) return { id: made }
     const claim = await lockClaim(tx, troubleshootId)
     if (!allows("createInvoice", claim.status)) throw new TroubleshootStatusError(claim.troubleshootNumber, claim.status, "invoiced")
-    assertFeeAllowed(changesFee(fee, claim.fee, addVat, true), granted)
     const existing = await liveInvoiceOf(tx, troubleshootId)
     if (existing) throw new WarrantyInvoiceExistsError(claim.troubleshootNumber, existing.invoiceNumber ?? existing.draftNumber)
-    const billed = await customerFor(claim, customerId)
 
     const day = today(settings.timezone)
-    const built = await buildLines(tx, lines, claim, settings.vatRate, day)
-    const charge = fee === undefined ? claim.fee : fee
-    const pricing = feePricing(built, charge, addVat, settings.vatRate)
+    let agreed
+    let built = await buildLines(tx, lines, claim, settings.vatRate, day)
+    if (quotationId !== undefined) {
+      const quoted = await quotationToInvoice(tx, quotationId, { warrantyClaimId: troubleshootId }, claim.troubleshootNumber, data.paymentMethod)
+      built = asAgreed(built, quoted.lines, () => {
+        const problem = `Send the products and quantities of ${quoted.quotationNumber}, in its order`
+        return new BadRequestError(problem, { fields: { lines: problem } })
+      })
+      agreed = quoted.header
+    } else {
+      assertFeeAllowed(changesFee(fee, claim.fee, addVat, true), "WARRANTY_INVOICES.CHANGE_FEE", granted)
+      await assertNoOpenQuotation(tx, { warrantyClaimId: troubleshootId }, claim.troubleshootNumber, "make the invoice from it, or cancel it first")
+      const billed = await customerFor(claim, customerId)
+      agreed = { customerId: billed, ...feePricing(built, fee === undefined ? claim.fee : fee, addVat ?? true, settings.vatRate) }
+    }
     const invoice = await tx.invoice.create({
       data: {
         ...data,
@@ -197,7 +226,6 @@ export async function createWarrantyInvoice(
         requestKey,
         type: "warranty",
         warrantyClaimId: troubleshootId,
-        customerId: billed,
         salesManagerId: actor.id, // as a repair invoice (D22): who makes it
         dueDate: dueDate ?? day,
         // The faulty unit, as a warranty quotation recorded it, so the printed invoice shows what was replaced.
@@ -206,12 +234,13 @@ export async function createWarrantyInvoice(
         oldSerialItemId: claim.serialItemId,
         oldSerialNumber: claim.serialItemId === null ? null : claim.serialNumber,
         productModel: claim.model,
-        ...pricing,
+        ...agreed,
         branchId: actor.branchId,
         createdBy: actor.id,
       },
     })
     await tx.invoiceItem.createMany({ data: built.map((line) => ({ ...line, invoiceId: invoice.id, createdBy: actor.id })) })
+    if (quotationId !== undefined) await markInvoiced(tx, quotationId, actor)
     await tx.troubleshoot.update({ where: { id: troubleshootId }, data: { faultyUnitReceived, letterReceived, modifiedBy: actor.id, modifiedAt: new Date() } })
     await recordClaim(tx, claim, "invoiceCreated", claim.status, actor, invoice.draftNumber)
     return invoice
@@ -221,7 +250,8 @@ export async function createWarrantyInvoice(
 
 /**
  * Drafts only. Sending `lines` replaces every line (units scanned beyond the new lines are taken off); sending `fee` or
- * `addVat` prices the fee again with the current VAT rate.
+ * `addVat` prices the fee again with the current VAT rate. One made from a quotation keeps its customer, products,
+ * quantities, fee and VAT (409 QUOTED_INVOICE), so only its lines' warranties change.
  */
 export async function updateWarrantyInvoice(
   id: number,
@@ -235,7 +265,11 @@ export async function updateWarrantyInvoice(
     assertStatus(invoice, "edit", "edited (undo its confirmation first)")
     // A fee priced with a 0 rate had no VAT added; without a fee, VAT would be added to one added now.
     const hadVat = !invoice.serviceTaxRate?.isZero()
-    assertFeeAllowed(changesFee(fee, invoice.serviceCharge, addVat, hadVat), granted)
+    const feeChanges = changesFee(fee, invoice.serviceCharge, addVat, hadVat)
+    if (invoice.quotation && (feeChanges || changesAgreed({ customerId }, { ...invoice, lines: [] }))) {
+      throw new QuotedInvoiceError(invoice.draftNumber, invoice.quotation.quotationNumber)
+    }
+    assertFeeAllowed(feeChanges, "WARRANTY_INVOICES.CHANGE_FEE", granted)
     assertPayment("warranty", data.paymentMethod === undefined ? invoice.paymentMethod : data.paymentMethod, data.paymentDetails === undefined ? invoice.paymentDetails : data.paymentDetails)
     const billed = customerId === undefined ? {} : { customerId: await customerFor(claim, customerId) }
 
@@ -245,14 +279,19 @@ export async function updateWarrantyInvoice(
       let built: Parameters<typeof warrantyInvoiceTotals>[0]
       if (lines === undefined) built = await currentLines(tx, id)
       else {
-        const replaced = await buildLines(tx, lines, claim, settings.vatRate, today(settings.timezone), await trackingTypesOnDraft(tx, id))
+        let replaced = await buildLines(tx, lines, claim, settings.vatRate, today(settings.timezone), await trackingTypesOnDraft(tx, id))
+        const { quotation } = invoice
+        if (quotation) {
+          const agreed = await tx.invoiceItem.findMany({ where: { invoiceId: id, isDeleted: false }, orderBy: { lineNo: "asc" } })
+          replaced = asAgreed(replaced, agreed.map(quotedLine), () => new QuotedInvoiceError(invoice.draftNumber, quotation.quotationNumber))
+        }
         await tx.invoiceItem.updateMany({ where: { invoiceId: id, isDeleted: false }, data: { isDeleted: true, ...modified } })
         await tx.invoiceItem.createMany({ data: replaced.map((line) => ({ ...line, invoiceId: id, createdBy: actor.id })) })
         await releasePicksBeyondLines(tx, id, replaced, actor)
         built = replaced
       }
       const vat = addVat ?? hadVat
-      pricing = feePricing(built, fee === undefined ? invoice.serviceCharge : fee, vat, settings.vatRate)
+      if (!invoice.quotation) pricing = feePricing(built, fee === undefined ? invoice.serviceCharge : fee, vat, settings.vatRate)
     }
     await tx.invoice.update({ where: { id }, data: { ...data, ...billed, ...pricing, ...modified } })
     if (faultyUnitReceived !== undefined || letterReceived !== undefined) {
@@ -414,39 +453,19 @@ function withLatestDeliveryNote<T extends { deliveryNotes: unknown[] }>({ delive
   return { ...invoice, deliveryNote }
 }
 
-/** The claim's invoice that isn't cancelled, or null. */
-function liveInvoiceOf(tx: Tx, troubleshootId: number) {
-  return tx.invoice.findFirst({ where: { warrantyClaimId: troubleshootId, status: { in: [...LIVE_STATUSES] } }, select: { draftNumber: true, invoiceNumber: true } })
+/**
+ * An invoice's lines with what its quotation agreed on each (`agreed`, in the same order) and the warranty chosen now.
+ * Throws `refusal` when a product or quantity is another one.
+ */
+function asAgreed<T extends { productId: string; quantity: Prisma.Decimal }>(built: T[], agreed: ReturnType<typeof quotedLine>[], refusal: () => AppError) {
+  const same = built.length === agreed.length && built.every((line, index) => line.productId === agreed[index]!.productId && line.quantity.eq(agreed[index]!.quantity))
+  if (!same) throw refusal()
+  return built.map((line, index) => ({ ...line, ...agreed[index]! }))
 }
 
 /** 409 WARRANTY_INVOICE_STATUS unless the invoice is in a status the action is allowed from (ALLOWED_FROM). */
-/** 403 when the change alters the fee and the user may not (WARRANTY_INVOICES.CHANGE_FEE). */
-function assertFeeAllowed(changing: boolean, granted: readonly PermissionKey[]) {
-  if (changing && !granted.includes("WARRANTY_INVOICES.CHANGE_FEE")) {
-    throw new ForbiddenError("WARRANTY_INVOICES.CHANGE_FEE", "You may not change the fee or its VAT: the invoice keeps the troubleshoot's fee. Ask someone who may")
-  }
-}
-
 function assertStatus(invoice: { status: InvoiceStatus; draftNumber: string; invoiceNumber: string | null }, action: keyof typeof ALLOWED_FROM, words: string) {
   if (!(ALLOWED_FROM[action] as readonly InvoiceStatus[]).includes(invoice.status)) {
     throw new WarrantyInvoiceStatusError(invoice.invoiceNumber ?? invoice.draftNumber, invoice.status, words)
   }
-}
-
-/**
- * Who gets the replacement: a GP claim's customer (the unit was sold to them; another is refused), or for a non-GP
- * claim the customer picked (required).
- */
-async function customerFor(claim: Claim, customerId: string | undefined) {
-  if (claim.customerId !== null) {
-    if (customerId !== undefined && customerId !== claim.customerId) {
-      throw new BadRequestError("A GP claim's replacement goes to the claim's customer", { fields: { customerId: "The claim's customer" } })
-    }
-    return claim.customerId
-  }
-  if (customerId === undefined) {
-    throw new BadRequestError("Pick the customer: a non-GP claim's customer has no customer record yet", { fields: { customerId: "Required" } })
-  }
-  await assertActiveCustomer(customerId)
-  return customerId
 }

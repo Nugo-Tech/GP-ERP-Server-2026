@@ -1,5 +1,5 @@
 import { z } from "zod"
-import { money, dateOnly } from "#http/fields.js"
+import { dateOnly, money, quantity, quantityInput } from "#http/fields.js"
 import { pageQuery, pageResult, documentListLimit, onlySearchesAbove100, searchText } from "#http/pagination.js"
 import { approvalList } from "#modules/admin/approvals/approvals.schema.js"
 import { discountType } from "#modules/sales/quotations/quotations.schema.js"
@@ -26,7 +26,7 @@ export const purchaseOrderItem = z.object({
   lineNo: z.number().int(),
   productId: z.string(),
   product: z.object({ sku: z.string(), title: z.string(), imageUrl: z.string().nullable() }),
-  quantity: z.number().int(),
+  quantity,
   unitPrice: money,
   discountType,
   discountValue: money,
@@ -114,7 +114,7 @@ const amount = money.refine((value) => value.gte(0), "Must be 0 or more")
 export const purchaseOrderItemInput = z
   .object({
     productId,
-    quantity: z.number().int().min(1).max(1_000_000),
+    quantity: quantityInput,
     unitPrice: price,
     discountType: discountType.default("none"),
     discountValue: amount.prefault(0),

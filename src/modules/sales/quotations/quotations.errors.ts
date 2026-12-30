@@ -20,3 +20,16 @@ export class QuotationNotActiveError extends AppError {
     super(409, "QUOTATION_NOT_ACTIVE", `Quotation ${id} isn't active or expired, so only its status can change`)
   }
 }
+
+/** A repair's quotation is made, changed and cancelled through its own routes (/repair-quotations/…). */
+export class RepairQuotationError extends AppError {
+  constructor(id: number) {
+    super(409, "REPAIR_QUOTATION", `Quotation ${id} is a repair quotation: open it from Repair quotations`)
+  }
+}
+
+export class WarrantyQuotationError extends AppError {
+  constructor(id: number) {
+    super(409, "WARRANTY_QUOTATION", `Quotation ${id} is a warranty claim's quotation: open it from Warranty quotations`)
+  }
+}

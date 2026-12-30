@@ -3,14 +3,16 @@ import { Prisma, type SalesDocumentType } from "#generated/prisma/client.js"
 // What counts as income, and of which kind (after-sales plan D2, D10). Every report and overview takes its figures
 // from here, so no two of them can disagree. A month's figures never change once it is over: an invoice counts in the
 // month it was finalized, and if it is cancelled later its same stored amounts count as a minus in the month it was
-// cancelled (credit-note style), so `net` is `invoiced` − `cancelled`. Plain functions with no database access, so revenue.rules.test.ts can
-// check them directly; revenue.service.ts sums the stored columns and hands the sums to splitRevenue.
+// cancelled. A credit note's stored amounts count as a minus in the month it was approved, as income of its invoice's kind
+// (docs/decisions/credit-notes.md), so `net` is `invoiced` − `cancelled` − `credited`. Plain functions with no database
+// access, so revenue.rules.test.ts can check them directly; revenue.service.ts sums the stored columns and hands the sums
+// to splitRevenue.
 
 const ZERO = new Prisma.Decimal(0)
 
 /** Income without VAT (`net`), its VAT and the two together (`gross`), and how many invoices it comes from. */
 export interface Amounts {
-  invoices: number
+  invoices: number // credit notes, in `credited`; `net` counts invoices only
   net: Prisma.Decimal
   vat: Prisma.Decimal
   gross: Prisma.Decimal
@@ -30,21 +32,23 @@ export interface Revenue {
   total: Amounts
 }
 
-/** A month's income, the invoices cancelled in it (their amounts as they were invoiced), and the one less the other. */
+/** A month's income, the invoices cancelled in it (their amounts as they were invoiced), its credit notes, and what remains. */
 export interface RevenueFigures {
   invoiced: Revenue
   cancelled: Revenue
+  credited: Revenue
   net: Revenue
 }
 
 /**
  * One month's invoices of one type, as the database summed their stored columns: those finalized in the month
- * (`invoiced`), or those cancelled in it after they were finalized (`cancelled`).
+ * (`invoiced`), those cancelled in it after they were finalized (`cancelled`), or the credit notes approved in it
+ * (`credited`), whose part lines are the ones that credit a product.
  */
 export interface RevenueRow {
   month: string // YYYY-MM in the company's timezone
-  side: "invoiced" | "cancelled"
-  type: SalesDocumentType
+  side: "invoiced" | "cancelled" | "credited"
+  type: SalesDocumentType // a credit note's is its invoice's
   invoices: number
   net: Prisma.Decimal // subtotal − discount
   vat: Prisma.Decimal
@@ -58,7 +62,7 @@ export interface RevenueRow {
 /** Stored amounts that can't be split into income without making a figure up: the report stops instead. */
 export class RevenueMismatchError extends Error {
   constructor(month: string, type: SalesDocumentType, problem: string) {
-    super(`Revenue of ${month} (${type} invoices) can't be worked out: ${problem}. Run checkInvoiceAmounts() to find the invoice`)
+    super(`Revenue of ${month} (${type} invoices) can't be worked out: ${problem}. Run checkInvoiceAmounts() and checkCreditNoteAmounts() to find the document`)
   }
 }
 
@@ -66,7 +70,9 @@ const none = (): Amounts => ({ invoices: 0, net: ZERO, vat: ZERO, gross: ZERO })
 const emptyRevenue = (): Revenue => ({ sales: none(), repairParts: none(), repairCharges: none(), warrantyFees: none(), total: none() })
 const add = (a: Amounts, b: Amounts): Amounts => ({ invoices: a.invoices + b.invoices, net: a.net.add(b.net), vat: a.vat.add(b.vat), gross: a.gross.add(b.gross) })
 const sub = (a: Amounts, b: Amounts): Amounts => ({ invoices: a.invoices - b.invoices, net: a.net.sub(b.net), vat: a.vat.sub(b.vat), gross: a.gross.sub(b.gross) })
-const emptyFigures = (): RevenueFigures => ({ invoiced: emptyRevenue(), cancelled: emptyRevenue(), net: emptyRevenue() })
+/** A credit note takes its amounts off; the invoice it corrects is still an invoice. */
+const subCredited = (a: Amounts, b: Amounts): Amounts => ({ ...sub(a, b), invoices: a.invoices })
+const emptyFigures = (): RevenueFigures => ({ invoiced: emptyRevenue(), cancelled: emptyRevenue(), credited: emptyRevenue(), net: emptyRevenue() })
 
 function assertAddsUp(row: RevenueRow, part: string, { net, vat, gross }: Amounts) {
   if (!net.add(vat).equals(gross)) {
@@ -108,12 +114,13 @@ function combine(a: Revenue, b: Revenue, op: (x: Amounts, y: Amounts) => Amounts
 function addFigures(a: RevenueFigures, b: RevenueFigures): RevenueFigures {
   const invoiced = combine(a.invoiced, b.invoiced, add)
   const cancelled = combine(a.cancelled, b.cancelled, add)
-  return { invoiced, cancelled, net: combine(invoiced, cancelled, sub) }
+  const credited = combine(a.credited, b.credited, add)
+  return { invoiced, cancelled, credited, net: combine(combine(invoiced, cancelled, sub), credited, subCredited) }
 }
 
 /**
- * Each month's figures by kind, oldest first, and the whole period's. A month with nothing invoiced or cancelled isn't
- * listed. A month's `net` may be below 0 when more was cancelled in it than invoiced.
+ * Each month's figures by kind, oldest first, and the whole period's. A month with nothing invoiced, cancelled or
+ * credited isn't listed. A month's `net` may be below 0 when more was cancelled and credited in it than invoiced.
  */
 export function splitRevenue(rows: readonly RevenueRow[]): { months: (RevenueFigures & { month: string })[]; total: RevenueFigures } {
   const byMonth = new Map<string, RevenueFigures>()

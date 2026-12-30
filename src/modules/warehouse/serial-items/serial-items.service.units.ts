@@ -1,6 +1,7 @@
-import type { Prisma, SerialItemStatus } from "#generated/prisma/client.js"
+import { Prisma, type SerialItemStatus } from "#generated/prisma/client.js"
 import type { db } from "#core/db.js"
 import { BadRequestError } from "#http/errors.js"
+import { NO_QUANTITY } from "#money/quantities.js"
 import type { Actor } from "#security/auth.plugin.js"
 import {
   NoStockWithoutSerialError,
@@ -58,7 +59,7 @@ export async function stockWithoutSerial(reader: Reader, productId: string) {
       where: { productId, status: "inStock", isDeleted: false, repairPicks: { none: { releasedAt: null, isDeleted: false } } },
     }),
   ])
-  return (onHand._sum.onHand ?? 0) + product.stockInTransit - product.stockCommitted - unitsInStock
+  return (onHand._sum.onHand ?? NO_QUANTITY).add(product.stockInTransit).sub(product.stockCommitted).sub(unitsInStock)
 }
 
 /**
@@ -66,12 +67,12 @@ export async function stockWithoutSerial(reader: Reader, productId: string) {
  * invoice or repair line not fully scanned). Refused (409 SERIALS_NEEDED) when that took more than the stock without a
  * serial number: the rest must go by their serials. The caller has locked the product.
  */
-export async function assertStockWithoutSerialCovers(tx: Tx, productId: string, quantity: number) {
-  if (quantity <= 0) return
+export async function assertStockWithoutSerialCovers(tx: Tx, productId: string, quantity: Prisma.Decimal) {
+  if (quantity.lte(0)) return
   const left = await stockWithoutSerial(tx, productId)
-  if (left >= 0) return
+  if (left.gte(0)) return
   const { sku } = await tx.product.findUniqueOrThrow({ where: { id: productId }, select: { sku: true } })
-  throw new SerialsNeededError(sku, Math.min(quantity, -left))
+  throw new SerialsNeededError(sku, Prisma.Decimal.min(quantity, left.neg()).toNumber())
 }
 
 /**
@@ -89,9 +90,9 @@ export async function registerUnits(
 ) {
   await tx.$executeRaw`SELECT 1 FROM "Product" WHERE id = ${productId} FOR UPDATE`
   const withoutSerial = await stockWithoutSerial(tx, productId)
-  if (units.length > withoutSerial) {
+  if (withoutSerial.lt(units.length)) {
     const { sku } = await tx.product.findUniqueOrThrow({ where: { id: productId }, select: { sku: true } })
-    throw new NoStockWithoutSerialError(sku, Math.max(withoutSerial, 0))
+    throw new NoStockWithoutSerialError(sku, Math.max(withoutSerial.toNumber(), 0))
   }
   await assertSerialsFree(tx, units.flatMap((unit) => [unit.serialNumber, ...unit.accessories.map((accessory) => accessory.serialNumber)]))
   await assertActiveAccessories(tx, units.flatMap((unit) => unit.accessories))

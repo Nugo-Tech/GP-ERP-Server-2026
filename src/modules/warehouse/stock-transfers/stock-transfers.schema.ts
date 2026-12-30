@@ -1,5 +1,5 @@
 import { z } from "zod"
-import { dateOnly } from "#http/fields.js"
+import { dateOnly, quantity, quantityInput } from "#http/fields.js"
 import { documentListLimit, onlySearchesAbove100, pageQuery, pageResult, searchText } from "#http/pagination.js"
 import { approvalList } from "#modules/admin/approvals/approvals.schema.js"
 import { pickedWarehouseId } from "#modules/warehouse/warehouses/warehouses.schema.js"
@@ -24,14 +24,14 @@ export const stockTransferItem = z.object({
   lineNo: z.number().int(),
   productId: z.string(),
   product: z.object({ sku: z.string(), title: z.string(), imageUrl: z.string().nullable(), trackingType: z.enum(["quantity", "serial"]) }),
-  quantity: z.number().int(),
-  sentQuantity: z.number().int(),
-  receivedQuantity: z.number().int().describe("In transit = sentQuantity − receivedQuantity"),
+  quantity,
+  sentQuantity: quantity,
+  receivedQuantity: quantity.describe("In transit = sentQuantity − receivedQuantity"),
   invoiceId: z.number().int().nullable().describe("The finalized invoice whose committed stock this line moves"),
   invoice: z.object({ id: z.number().int(), invoiceNumber: z.string().nullable() }).nullable(),
 })
 
-const movedItem = z.object({ id: z.number().int(), stockTransferItemId: z.number().int(), quantity: z.number().int() })
+const movedItem = z.object({ id: z.number().int(), stockTransferItemId: z.number().int(), quantity })
 
 /** A shipment or a receipt: who sent or received it, when, and how many of each line. */
 const batch = z.object({
@@ -97,7 +97,7 @@ export const listStockTransfersQuery = pageQuery
 
 export const stockTransferItemInput = z.object({
   productId,
-  quantity: z.number().int().min(1).max(1_000_000),
+  quantity: quantityInput,
   invoiceId: z
     .number()
     .int()
@@ -135,7 +135,7 @@ export const cancelStockTransferBody = z.object({ reason: z.string().trim().min(
 /** One line of a shipment or receipt: how many now. Transfers move quantities only: serial numbers sent are refused (400). */
 const batchItemInput = z.strictObject({
   stockTransferItemId: z.number().int().positive().max(2147483647),
-  quantity: z.number().int().min(1).max(1_000_000),
+  quantity: quantityInput,
 })
 
 const batchBody = z.object({

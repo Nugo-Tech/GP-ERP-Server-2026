@@ -44,13 +44,13 @@ only to preview it. A shared list of worked examples, run by both repos, proves 
 cent.
 
 **A8. Money is whole cents.** Amounts are integers of cents (1,250.50 → 125050), rates hundredths of a percent
-(18% → 1800), quantities whole units. Rounding is always half up. Nothing is ever a floating-point number.
+(18% → 1800), quantities hundredths of a unit (1.5 → 150). Rounding is always half up. Nothing is ever a floating-point number.
 
 ## The calculation, step by step
 
 ```
 For each line:
-  subtotal   = quantity × unit price                (the special price when one was given)
+  subtotal   = quantity × unit price, half up       (the special price when one was given)
   discount   = percentage: subtotal × % ÷ 100, half up  |  fixed: the amount  |  none: 0
   taxable    = subtotal − discount
   exact VAT  = taxable × rate ÷ 100                 (not rounded)
@@ -69,6 +69,10 @@ Example: three lines of 0.10 taxable at 18% (exact VAT 0.018 each). Version 1 ro
 Version 2: exact sum 0.054 → VAT 0.05; each line rounded down is 0.01 (remainder 0.008 each, together 0.03), so the
 two cents left over go to the first two lines: 0.02, 0.02, 0.01.
 
+**Fractions of a unit.** A product ticked "Sold in fractions" can have a quantity with up to 2 decimals (1.5 m of cable), so
+quantity × unit price can have up to 4 decimals: it is rounded once, half up, to the cent (1.5 × 99.99 = 149.985 →
+149.99). A whole quantity needs no rounding, so its amounts are the same as before fractions were accepted.
+
 ## Not covered yet
 
 Quotations and sales invoices (from a quotation or direct) use version 2 from 2026-12-11; documents saved earlier keep
@@ -80,4 +84,5 @@ only with the owner's approval, recorded here when it happens.
 
 | Date | Change |
 |---|---|
+| 2026-12-29 | Quantities with up to 2 decimals (owner's decision, for quotations and invoices); the line's subtotal is rounded once, half up. Still version 2: every whole quantity gives the same amounts, proved by the worked examples and a test. |
 | 2026-12-11 | Rules A1 to A8 agreed (calculation version 2). Before this, every line's VAT was rounded on its own (version 1). |

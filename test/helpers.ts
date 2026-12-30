@@ -7,7 +7,7 @@ import { toGrantRows } from "#security/permission-table.js"
 import { reserveUserId } from "#modules/admin/users/users.service.js"
 import { dbEvents } from "#cache/db-events.plugin.js"
 
-// Shared setup for integration tests (*.int.test.ts): real app, real Postgres + Redis from .env.
+// Shared setup for integration tests (*.int.test.ts): real app, real Postgres from .env.
 
 export const TEST_PREFIX = "test-"
 export const TEST_PASSWORD = "test-password"

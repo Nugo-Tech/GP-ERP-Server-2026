@@ -15,8 +15,9 @@ export interface RevenueFilter {
 /**
  * The income from `from` to `to` (revenue.rules.ts says what each kind is). An invoice counts in the month it was
  * finalized, as its printed date. One cancelled after that still counts there, and its same stored amounts count as a
- * minus in the month it was cancelled, so a month's figures never change once it is over. Both days are in the company's
- * timezone. Drafts, invoices cancelled before finalizing and deleted invoices never count. The database sums the stored
+ * minus in the month it was cancelled, and an approved credit note's as a minus in the month it was approved (under its
+ * invoice's branch and type), so a month's figures never change once it is over. All days are in the company's timezone.
+ * Drafts, invoices cancelled before finalizing, credit notes not approved and deleted documents never count. The database sums the stored
  * amounts as they are: nothing is recalculated or rounded. `client` is a transaction's, for a caller (or a test) that
  * reads inside one.
  */
@@ -47,6 +48,21 @@ export async function revenue({ from, to, branchId }: RevenueFilter, client: Rea
       WHERE i.type = 'service' AND l."invoiceId" = i.id AND NOT l."isDeleted"
       HAVING COUNT(*) > 0
     ) p ON true
+    GROUP BY 1, 2, 3
+    UNION ALL
+    SELECT to_char(c."approvedAt" AT TIME ZONE ${timezone}, 'YYYY-MM'), 'credited', i.type::text, COUNT(*)::int,
+           SUM(c.subtotal - c."discountTotal"), SUM(c."taxTotal"), SUM(c."grandTotal"), COUNT(p.net)::int,
+           COALESCE(SUM(p.net), 0), COALESCE(SUM(p.vat), 0), COALESCE(SUM(p.gross), 0)
+    FROM "CreditNote" c
+    JOIN "Invoice" i ON i.id = c."invoiceId"
+    LEFT JOIN LATERAL (
+      SELECT SUM(l.subtotal - l."discountAmount") AS net, SUM(l."taxAmount") AS vat, SUM(l."lineTotal") AS gross
+      FROM "CreditNoteItem" l
+      WHERE i.type = 'service' AND l."creditNoteId" = c.id AND NOT l."isServiceCharge" AND NOT l."isDeleted"
+      HAVING COUNT(*) > 0
+    ) p ON true
+    WHERE c.status = 'approved' AND NOT c."isDeleted"
+      AND c."approvedAt" >= ${start} AND c."approvedAt" < ${end} ${branch}
     GROUP BY 1, 2, 3`
   return splitRevenue(rows)
 }
@@ -99,4 +115,54 @@ export async function checkInvoiceAmounts(invoiceIds?: readonly number[], client
     WHERE problem IS NOT NULL
     ORDER BY id`
   return rows
+}
+
+export interface CreditNoteAmountProblem {
+  creditNoteId: number
+  number: string
+  problem: string
+}
+
+/**
+ * The credit notes whose stored amounts don't add up: a total isn't subtotal − discount + VAT, or the note's figures
+ * aren't the sums of its lines. Also every invoice line or invoice credited beyond what was charged by a note made here
+ * (an imported old note may be), named by the last note that credits it. Empty when every amount is right.
+ */
+export async function checkCreditNoteAmounts(creditNoteIds?: readonly number[], client: Reader = db): Promise<CreditNoteAmountProblem[]> {
+  const only = creditNoteIds?.length ? Prisma.sql`AND id IN (${Prisma.join(creditNoteIds)})` : Prisma.empty
+  return client.$queryRaw<CreditNoteAmountProblem[]>`
+    WITH note_lines AS (
+      SELECT l."creditNoteId", SUM(l.subtotal) AS subtotal, SUM(l."discountAmount") AS discount, SUM(l."taxAmount") AS tax,
+             SUM(l."lineTotal") AS total, COUNT(*) FILTER (WHERE l."lineTotal" <> l.subtotal - l."discountAmount" + l."taxAmount") AS bad
+      FROM "CreditNoteItem" l WHERE NOT l."isDeleted" GROUP BY 1
+    ),
+    live AS (
+      SELECT c.id, c."creditNoteNumber", c."invoiceId", c."isImported", l."invoiceItemId", l.subtotal AS s, l."discountAmount" AS d, l."taxAmount" AS v, l."lineTotal" AS t,
+             CASE WHEN c.type = 'goodsReturn' THEN l.quantity ELSE 0 END AS q
+      FROM "CreditNote" c JOIN "CreditNoteItem" l ON l."creditNoteId" = c.id AND NOT l."isDeleted"
+      WHERE c.status IN ('pending', 'approved') AND NOT c."isDeleted"
+    ),
+    found AS (
+      SELECT c.id, c."creditNoteNumber" AS number, p.problem
+      FROM "CreditNote" c LEFT JOIN note_lines l ON l."creditNoteId" = c.id, LATERAL (VALUES
+        (CASE WHEN c."grandTotal" <> c.subtotal - c."discountTotal" + c."taxTotal" THEN 'its total isn''t subtotal − discount + VAT' END),
+        (CASE WHEN l.bad > 0 THEN l.bad || ' line(s) whose total isn''t subtotal − discount + VAT' END),
+        (CASE WHEN (c.subtotal, c."discountTotal", c."taxTotal", c."grandTotal")
+            IS DISTINCT FROM (COALESCE(l.subtotal, 0), COALESCE(l.discount, 0), COALESCE(l.tax, 0), COALESCE(l.total, 0))
+          THEN 'its amounts aren''t the sums of its lines' END)
+      ) AS p(problem)
+      WHERE NOT c."isDeleted"
+      UNION ALL
+      SELECT MAX(n.id), MAX(n."creditNoteNumber"), 'invoice line ' || i.id || ' is credited beyond what was charged'
+      FROM live n JOIN "InvoiceItem" i ON i.id = n."invoiceItemId"
+      GROUP BY i.id
+      HAVING NOT bool_or(n."isImported")
+        AND (SUM(n.q) > i.quantity OR SUM(n.s) > i.subtotal OR SUM(n.d) > i."discountAmount" OR SUM(n.v) > i."taxAmount" OR SUM(n.t) > i."lineTotal")
+      UNION ALL
+      SELECT MAX(n.id), MAX(n."creditNoteNumber"), 'invoice ' || i."invoiceNumber" || ' is credited beyond its total'
+      FROM live n JOIN "Invoice" i ON i.id = n."invoiceId"
+      GROUP BY i.id
+      HAVING bool_or(NOT n."isImported" AND n.t > 0) AND SUM(n.t) > i."grandTotal"
+    )
+    SELECT id AS "creditNoteId", number, problem FROM found WHERE problem IS NOT NULL ${only} ORDER BY id`
 }

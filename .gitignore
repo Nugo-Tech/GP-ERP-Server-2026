@@ -17,3 +17,5 @@ dump.rdb
 .idea
 .DS_Store
 Thumbs.db
+
+src/modules/old-erp-migration

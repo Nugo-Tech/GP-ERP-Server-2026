@@ -48,7 +48,7 @@ const hundredths = (text: string) => {
 }
 
 const toInput = (line: CaseLine): LineInput => ({
-  quantity: BigInt(line.quantity),
+  quantity: hundredths(String(line.quantity)),
   unitPrice: hundredths(line.unitPrice),
   discountType: line.discountType,
   discountValue: hundredths(line.discountValue),
@@ -104,6 +104,18 @@ describe("documentAmounts: every result adds up", () => {
     expect(sum((line) => line.total)).toBe(amounts.grandTotal)
     expect(amounts.taxable + amounts.vat).toBe(amounts.grandTotal)
     for (const line of amounts.lines) expect(line.subtotal - line.discount + line.vat).toBe(line.total)
+  })
+})
+
+describe("a whole quantity", () => {
+  it("is exactly quantity × price, as before quantities could be fractions", () => {
+    let seed = 7
+    const next = (max: number) => (seed = (seed * 48271) % 2147483647) % max
+    for (let round = 0; round < 2000; round++) {
+      const [quantity, unitPrice] = [BigInt(1 + next(100_000)), BigInt(next(2_000_000_000))]
+      const line: LineInput = { quantity: quantity * 100n, unitPrice, discountType: "none", discountValue: 0n, vatRate: 1800n }
+      expect(documentAmounts([line]).subtotal).toBe(quantity * unitPrice)
+    }
   })
 })
 

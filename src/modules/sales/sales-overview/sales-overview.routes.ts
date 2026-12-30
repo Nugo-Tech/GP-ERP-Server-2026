@@ -14,7 +14,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
       },
       config: {
         permission: "SALES_OVERVIEW.VIEW",
-        cache: ["SalesOrder", "Quotation", "Invoice", "DeliveryNote", "Customer", "User", "Setting"],
+        cache: ["SalesOrder", "Quotation", "Invoice", "DeliveryNote", "CreditNote", "Customer", "User", "Setting"],
       },
     },
     (req) => listSalesOrders(req.query),
@@ -26,7 +26,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
       schema: { params: salesOrderIdParams, response: { 200: salesOrder } },
       config: {
         permission: "SALES_OVERVIEW.VIEW",
-        cache: ["SalesOrder", "Quotation", "QuotationItem", "Invoice", "InvoiceItem", "DeliveryNote", "Customer", "User", "Product"],
+        cache: ["SalesOrder", "Quotation", "QuotationItem", "Invoice", "InvoiceItem", "DeliveryNote", "CreditNote", "Customer", "User", "Product"],
       },
     },
     (req) => getSalesOrder(req.params.id),

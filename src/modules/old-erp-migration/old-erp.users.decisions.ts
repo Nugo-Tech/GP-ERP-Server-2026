@@ -39,7 +39,10 @@ const FINANCE_TEAM: PermissionKey[] = [
   ...EVERYONE,
   "QUOTATIONS.VIEW", "QUOTATIONS.CONFIRM_PAYMENT",
   "INVOICES.VIEW", "INVOICES.CREATE", "INVOICES.EDIT", "INVOICES.CANCEL",
+  "CREDIT_NOTES.VIEW", "CREDIT_NOTES.CREATE", "CREDIT_NOTES.EDIT",
   "DELIVERY_NOTES.VIEW", "SALES_OVERVIEW.VIEW",
+  "REPAIR_QUOTATIONS.VIEW", "REPAIR_QUOTATIONS.CONFIRM_PAYMENT", "REPAIR_QUOTATIONS.CONFIRM_CREDIT",
+  "WARRANTY_QUOTATIONS.VIEW", "WARRANTY_QUOTATIONS.CONFIRM_PAYMENT", "WARRANTY_QUOTATIONS.CONFIRM_CREDIT",
   "REPAIR_INVOICES.VIEW", "REPAIR_INVOICES.CONFIRM_PAYMENT", "REPAIR_INVOICES.CONFIRM_CREDIT", "REPAIR_INVOICES.FINALIZE",
   "WARRANTY_INVOICES.VIEW", "WARRANTY_INVOICES.CONFIRM_PAYMENT", "WARRANTY_INVOICES.CONFIRM_CREDIT",
   "REPORTS.VIEW", "INVOICE_REPORT.VIEW", "QUOTATION_REPORT.VIEW",
@@ -48,15 +51,16 @@ const FINANCE_ADMIN: PermissionKey[] = [
   ...FINANCE_TEAM, ...EVERY_ADMIN,
   // Reopening a quotation that was cancelled after its confirmation needs both.
   "QUOTATIONS.UNDO_CONFIRMATION", "QUOTATIONS.REOPEN",
+  "REPAIR_QUOTATIONS.UNDO_CONFIRMATION", "WARRANTY_QUOTATIONS.UNDO_CONFIRMATION",
   "REPAIR_INVOICES.UNDO_CONFIRMATION", "WARRANTY_INVOICES.UNDO_CONFIRMATION",
-  "REPAIR_INVOICES.CANCEL", "ITEM_REPORT.VIEW", "SALES_SUMMARY.VIEW",
+  "REPAIR_INVOICES.CANCEL", "CREDIT_NOTES.CANCEL", "ITEM_REPORT.VIEW", "SALES_SUMMARY.VIEW",
 ]
 
 const SALES_TEAM: PermissionKey[] = [
   ...EVERYONE,
   "CUSTOMERS.CREATE", "CUSTOMERS.EDIT",
   "QUOTATIONS.VIEW", "QUOTATIONS.CREATE", "QUOTATIONS.EDIT", "QUOTATIONS.CANCEL", "QUOTATIONS.REOPEN",
-  "INVOICES.VIEW", "INVOICES.CANCEL",
+  "INVOICES.VIEW", "INVOICES.CANCEL", "CREDIT_NOTES.VIEW",
   "DELIVERY_NOTES.VIEW", "SALES_OVERVIEW.VIEW",
   "REPORTS.VIEW", "QUOTATION_REPORT.VIEW", "SALES_SUMMARY.VIEW",
 ]
@@ -79,21 +83,23 @@ const PROCUREMENT_ADMIN: PermissionKey[] = [
   "CATEGORY.CREATE", "CATEGORY.EDIT", "CATEGORY.DELETE",
   "ACCESSORIES.CREATE", "ACCESSORIES.EDIT", "ACCESSORIES.DELETE",
   "SUPPLIERS.DELETE", "INTERNAL_REQUISITIONS.CANCEL", "PURCHASE_ORDERS.CANCEL",
+  "GOODS_RECEIVED_NOTES.APPROVE", "GOODS_RECEIVED_NOTES.REJECT",
 ]
 
 const WAREHOUSE_TEAM: PermissionKey[] = [
   ...EVERYONE,
   "SERIAL_ITEMS.VIEW",
-  "INVOICES.VIEW", "INVOICES.ADD_SERIALS", "INVOICES.SET_PREPARER", "INVOICES.FINALIZE",
+  "INVOICES.VIEW", "INVOICES.ADD_SERIALS", "INVOICES.SET_PREPARER", "INVOICES.FINALIZE", "CREDIT_NOTES.VIEW",
   "DELIVERY_NOTES.VIEW", "DELIVERY_NOTES.SET_VERIFIER", "DELIVERY_NOTES.SET_ISSUER", "DELIVERY_NOTES.SET_DISPATCH", "DELIVERY_NOTES.CONFIRM_DELIVERED",
   "INTERNAL_REQUISITIONS.VIEW", "INTERNAL_REQUISITIONS.CREATE", "INTERNAL_REQUISITIONS.EDIT",
   "PURCHASE_ORDERS.VIEW", "GOODS_RECEIVED_NOTES.VIEW", "GOODS_RECEIVED_NOTES.CREATE", "GOODS_RECEIVED_NOTES.ADD_SERIALS",
+  "GOODS_RECEIVED_NOTES.EDIT", "GOODS_RECEIVED_NOTES.COMPLETE",
   "STOCK_TRANSFERS.VIEW", "STOCK_TRANSFERS.SEND", "STOCK_TRANSFERS.RECEIVE",
   "WARRANTY_INVOICES.VIEW", "WARRANTY_INVOICES.ADD_SERIALS", "WARRANTY_INVOICES.FINALIZE",
 ]
 const WAREHOUSE_ADMIN: PermissionKey[] = [
   ...WAREHOUSE_TEAM, ...EVERY_ADMIN,
-  "PRODUCTS.ADJUST_STOCK", "SERIAL_ITEMS.EDIT",
+  "PRODUCTS.ADJUST_STOCK", "SERIAL_ITEMS.EDIT", "GOODS_RECEIVED_NOTES.CANCEL",
 ]
 
 const TECHNICAL_TEAM: PermissionKey[] = [
@@ -101,13 +107,16 @@ const TECHNICAL_TEAM: PermissionKey[] = [
   "SERIAL_ITEMS.VIEW", "INVOICES.VIEW", "DELIVERY_NOTES.VIEW",
   "REPAIR_RECEIVED_NOTES.VIEW", "REPAIR_RECEIVED_NOTES.CREATE", "REPAIR_RECEIVED_NOTES.EDIT", "REPAIR_RECEIVED_NOTES.CONFIRM",
   "REPAIRS.VIEW", "REPAIRS.CREATE", "REPAIRS.EDIT", "REPAIRS.COMPLETE",
+  "REPAIR_QUOTATIONS.VIEW", "REPAIR_QUOTATIONS.CREATE", "REPAIR_QUOTATIONS.EDIT",
   "REPAIR_INVOICES.VIEW", "REPAIR_INVOICES.CREATE", "REPAIR_INVOICES.EDIT",
   "TROUBLESHOOTS.VIEW", "TROUBLESHOOTS.CREATE", "TROUBLESHOOTS.EDIT", "TROUBLESHOOTS.CONFIRM_REPLACEMENT", "TROUBLESHOOTS.SEND_EMAIL",
+  "WARRANTY_QUOTATIONS.VIEW", "WARRANTY_QUOTATIONS.CREATE", "WARRANTY_QUOTATIONS.EDIT",
   "WARRANTY_INVOICES.VIEW", "WARRANTY_INVOICES.CREATE", "WARRANTY_INVOICES.EDIT",
 ]
 const TECHNICAL_ADMIN: PermissionKey[] = [
   ...TECHNICAL_TEAM, ...EVERY_ADMIN,
   "REPAIR_RECEIVED_NOTES.CANCEL", "REPAIR_RECEIVED_NOTES.CANCEL_COMPLETED", "REPAIR_RECEIVED_NOTES.REOPEN",
+  "REPAIR_QUOTATIONS.CHANGE_PRICES", "REPAIR_QUOTATIONS.CANCEL", "WARRANTY_QUOTATIONS.CHANGE_FEE", "WARRANTY_QUOTATIONS.CANCEL",
   "REPAIRS.NO_CHARGE", "REPAIRS.REOPEN", "REPAIR_INVOICES.CHANGE_PRICES",
   "TROUBLESHOOTS.RESEND_EMAIL", "TROUBLESHOOTS.SET_FEE", "TROUBLESHOOTS.CANCEL", "TROUBLESHOOTS.DELETE",
   "WARRANTY_INVOICES.CHANGE_FEE", "WARRANTY_INVOICES.CANCEL",
@@ -126,8 +135,11 @@ const MANAGEMENT: PermissionKey[] = [
   ...PERMISSION_DEFINITIONS.filter((p) => p.permissionCode === "VIEW" && !isSuperAdminOnly(p.key)).map((p) => p.key),
   "INTERNAL_REQUISITIONS.APPROVE", "INTERNAL_REQUISITIONS.REJECT",
   "PURCHASE_ORDERS.APPROVE", "PURCHASE_ORDERS.REJECT",
+  "GOODS_RECEIVED_NOTES.APPROVE", "GOODS_RECEIVED_NOTES.REJECT",
+  "STOCK_ADJUSTMENTS.APPROVE", "STOCK_ADJUSTMENTS.REJECT",
   "STOCK_TRANSFERS.APPROVE", "STOCK_TRANSFERS.REJECT",
   "INVOICES.APPROVE_CANCEL", "INVOICES.REJECT_CANCEL", "INVOICES.CANCEL_FINALIZED",
+  "CREDIT_NOTES.APPROVE", "CREDIT_NOTES.REJECT",
   "WARRANTY_INVOICES.CANCEL", "WARRANTY_INVOICES.REVERSE_ISSUE",
 ]
 
@@ -135,7 +147,7 @@ export const ROLES: Record<RoleName, Role> = {
   // Under the Super Admin, so that no System Admin can change a director's role or password.
   Management: {
     group: "Management", managedBy: "Super Admin", permissions: MANAGEMENT,
-    description: "The directors. They see everything except the Super Admin's settings, and approve or reject requisitions, purchase orders, stock transfers and invoice cancellations. They make no documents, so nobody approves their own.",
+    description: "The directors. They see everything except the Super Admin's settings, and approve or reject requisitions, purchase orders, GRNs, stock transfers, stock adjustments, credit notes and invoice cancellations. They make no documents, so nobody approves their own.",
   },
   "System Admin": {
     group: "System administration", managedBy: "Super Admin", permissions: SYSTEM_ADMIN,
@@ -143,11 +155,11 @@ export const ROLES: Record<RoleName, Role> = {
   },
   "Finance Admin": {
     group: "Finance", isTeamAdmin: true, managedBy: "System Admin", permissions: FINANCE_ADMIN,
-    description: "Does everything the Finance Team does. Also undoes payment and credit confirmations, reopens cancelled quotations and cancels repair invoices. Changes product prices and creates stock transfers.",
+    description: "Does everything the Finance Team does. Also undoes payment and credit confirmations, reopens cancelled quotations, and cancels repair invoices and credit notes. Changes product prices and creates stock transfers.",
   },
   "Finance Team": {
     group: "Finance", managedBy: "Finance Admin", permissions: FINANCE_TEAM,
-    description: "Confirms payments on quotations, and payments and credit on repair and warranty invoices. Makes sales invoices from confirmed quotations and asks for their cancellation. Finalizes repair invoices.",
+    description: "Confirms payments on quotations, and payments and credit on repair and warranty quotations and invoices. Makes sales invoices from confirmed quotations and asks for their cancellation. Makes credit notes. Finalizes repair invoices.",
   },
   "Sales Admin": {
     group: "Sales", isTeamAdmin: true, managedBy: "System Admin", permissions: SALES_ADMIN,
@@ -159,7 +171,7 @@ export const ROLES: Record<RoleName, Role> = {
   },
   "Procurement Admin": {
     group: "Procurement", isTeamAdmin: true, managedBy: "System Admin", permissions: PROCUREMENT_ADMIN,
-    description: "Does everything the Procurement Team does. Also adds and deletes products, categories and accessories, adjusts stock, and cancels requisitions and purchase orders. Changes product prices and creates stock transfers.",
+    description: "Does everything the Procurement Team does. Also adds and deletes products, categories and accessories, adjusts stock, approves or rejects GRNs, and cancels requisitions and purchase orders. Changes product prices and creates stock transfers.",
   },
   "Procurement Team": {
     group: "Procurement", managedBy: "Procurement Admin", permissions: PROCUREMENT_TEAM,
@@ -167,19 +179,19 @@ export const ROLES: Record<RoleName, Role> = {
   },
   "Warehouse Admin": {
     group: "Warehouse", isTeamAdmin: true, managedBy: "System Admin", permissions: WAREHOUSE_ADMIN,
-    description: "Does everything the Warehouse Team does. Also adjusts stock and corrects serial items. Changes product prices and creates stock transfers.",
+    description: "Does everything the Warehouse Team does. Also adjusts stock, corrects serial items, and cancels a GRN before its goods are in stock. Changes product prices and creates stock transfers.",
   },
   "Warehouse Team": {
     group: "Warehouse", managedBy: "Warehouse Admin", permissions: WAREHOUSE_TEAM,
-    description: "Scans serial numbers, finalizes sales and warranty invoices, and handles delivery notes. Makes requisitions, records received goods, and sends and receives stock transfers.",
+    description: "Scans serial numbers, finalizes sales and warranty invoices, and handles delivery notes. Makes requisitions, records received goods and puts them in stock, and sends and receives stock transfers.",
   },
   "Technical Admin": {
     group: "Technical", isTeamAdmin: true, managedBy: "System Admin", permissions: TECHNICAL_ADMIN,
-    description: "Does everything the Technical Team does. Also cancels and reopens repair jobs, changes repair prices and warranty fees, and cancels warranty claims and invoices. Changes product prices and creates stock transfers.",
+    description: "Does everything the Technical Team does. Also cancels and reopens repair jobs, changes repair prices and warranty fees, and cancels warranty claims, warranty invoices, and repair and warranty quotations. Changes product prices and creates stock transfers.",
   },
   "Technical Team": {
     group: "Technical", managedBy: "Technical Admin", permissions: TECHNICAL_TEAM,
-    description: "Takes items in for repair, repairs them and handles warranty claims. Makes the repair and warranty invoices; Finance confirms their payment.",
+    description: "Takes items in for repair, repairs them and handles warranty claims. Makes the repair and warranty quotations and invoices; Finance confirms their payment.",
   },
 }
 

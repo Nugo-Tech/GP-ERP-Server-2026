@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import type { App } from "#app.js"
 import { db } from "#core/db.js"
+import { EDITABLE_STATUSES } from "#modules/procurement/goods-received-notes/goods-received-notes.rules.js"
 import { cleanupTestUsers, mainBranchId, signIn, startApp, type TestUser } from "#test/helpers.js"
 
 // The six document lists' `since` (a list's usual window: created on or after a day, plus older ones still open) and
@@ -123,8 +124,8 @@ describe("quotations list", () =>
   checks<Row & { quotationNumber: string; status: string; customer: Party }>({
     path: "quotations",
     expected: async () =>
-      (await db.quotation.count({ where: recent })) +
-      (await db.quotation.count({ where: { ...older, status: { in: ["active", "expired", "creditConfirmed", "paymentConfirmed"] } } })),
+      (await db.quotation.count({ where: { ...recent, type: "sales" } })) +
+      (await db.quotation.count({ where: { ...older, type: "sales", status: { in: ["active", "expired", "creditConfirmed", "paymentConfirmed"] } } })),
     isOpen: (row) => ["active", "expired", "creditConfirmed", "paymentConfirmed"].includes(row.status),
     numberOf: (row) => row.quotationNumber,
     nameOf: (row) => row.customer.name,
@@ -190,8 +191,8 @@ describe("goods received notes list", () =>
     path: "goods-received-notes",
     expected: async () =>
       (await db.goodsReceivedNote.count({ where: recent })) +
-      (await db.goodsReceivedNote.count({ where: { ...older, status: { in: ["draft", "partiallyCompleted"] } } })),
-    isOpen: (row) => ["draft", "partiallyCompleted"].includes(row.status),
+      (await db.goodsReceivedNote.count({ where: { ...older, status: { in: [...EDITABLE_STATUSES] } } })),
+    isOpen: (row) => EDITABLE_STATUSES.some((status) => status === row.status),
     numberOf: (row) => row.grnNumber,
     nameOf: (row) => row.supplier.name,
   }))

@@ -5,6 +5,7 @@
 | `quotations/` | `/api/v1/quotations` | `pages/MoneyDocuments/Quotations` | a price offer to a customer; the start of a sale |
 | `invoices/` | `/api/v1/invoices` | `pages/MoneyDocuments/Invoices` | the sales invoice; finalizing it sells the goods |
 | `delivery-notes/` | `/api/v1/delivery-notes` | `pages/DeliveryNotes` | the goods of a finalized invoice leaving the warehouse |
+| `credit-notes/` | `/api/v1/credit-notes` | `pages/MoneyDocuments/CreditNotes` | goods returned, or an amount given back, on a finalized invoice |
 | `sales-overview/` | `/api/v1/sales-orders` (old URL, `urlPrefix`) | `pages/SalesOverview` | read only: one row per sale, from quotation to delivery |
 
 A sale: **quotation → invoice → delivery note**. Every quotation or direct invoice makes a `SalesOrder` (number `SO…`)
@@ -24,6 +25,9 @@ in the same transaction; the sales overview reads it.
 Cancelling the invoice never changes the quotation: it stays `invoiceCreated` until someone cancels it, and a new sale
 needs a new quotation (`docs/decisions/document-lifecycles.md`).
 
+- These are sales quotations only. A repair's and a warranty claim's quotation are also `Quotation` rows, with their own
+  modules (`after-sales/repair-quotations`, `after-sales/warranty-quotations`): the lists, the overview and the quotation
+  report leave them out, and `/quotations/:id` refuses them (`409 REPAIR_QUOTATION`, `409 WARRANTY_QUOTATION`).
 - `PATCH /:id` needs only `QUOTATIONS.VIEW` on the route; each change needs its own key, checked in the service
   (`quotations.rules.permissions.ts`): `EDIT`, `CONFIRM_PAYMENT`, `CONFIRM_CREDIT`, `CANCEL`, `REOPEN`, `UNDO_CONFIRMATION`.
 - **Cancel reason:** cancelling needs `cancelReason` (400 without; refused on any other change) and stores it with
@@ -63,7 +67,8 @@ needs a new quotation (`docs/decisions/document-lifecycles.md`).
   finalized invoice whose note was cancelled (`409 DELIVERY_NOTE_EXISTS` while one is live). Nothing moves; the
   invoice's status doesn't change. The API's `deliveryNote` is always the latest note. Decisions are `Approval` rows, in the detail's `cancelApprovals`; `?cancelRequested=true` lists the waiting ones.
 - **Money:** amounts as on quotations (`invoices.service.lines.ts`).
-- `GET /invoices/find` (`invoices.service.find.ts`) finds the invoice an item was sold on, for after-sales screens.
+- `GET /invoices/find` (`invoices.service.find.ts`) finds the invoice an item was sold on, for after-sales screens:
+  a sale's, a warranty claim's, or an imported warranty invoice (its claim is only text, so it has neither link).
 - Repair and warranty invoices are also `Invoice` rows but have their own modules (see `after-sales/`); these routes
   refuse them (`409 REPAIR_INVOICE`, `409 WARRANTY_INVOICE`). Imported old invoices are read only.
 
@@ -73,7 +78,7 @@ needs a new quotation (`docs/decisions/document-lifecycles.md`).
 |---|---|
 | `draft` | made when its invoice is finalized (`DN…-draft`); waits for a verifier and an issuer |
 | `issued` | the issuer was set: final `DN…` number, goods left the warehouse |
-| `delivered` | confirmed delivered (`POST /:id/delivered`); no stock moves |
+| `delivered` | confirmed delivered (`POST /:id/delivered`), with when and by whom (an imported note may have no person); no stock moves |
 | `cancelled` | a draft cancelled by mistake (`POST /:id/cancel { reason }`, `DELIVERY_NOTES.CANCEL`), or, before these rules, with its invoice |
 
 - **Cancel:** only a draft (`409 DELIVERY_NOTE_MOVED_GOODS` for an issued or delivered note: goods that left are
@@ -88,9 +93,30 @@ needs a new quotation (`docs/decisions/document-lifecycles.md`).
   while some of the invoice's goods are on a stock transfer (`409 INVOICE_STOCK_ON_TRANSFER`) or the warehouse doesn't
   hold them (`409 NOT_ENOUGH_STOCK`). For a warranty invoice, issuing also issues the claim.
 
+## Credit notes
+
+| Status | Means | Next |
+|---|---|---|
+| `pending` | saved; it holds its goods and amount, so no other note can credit them; nothing moved | `approved`, `rejected`, `cancelled` |
+| `approved` | (at once when Admin → Approvals turns `CREDIT_NOTES` approval off) the goods are in stock and the reports count it | none: it never changes |
+| `rejected` | holds nothing; editing submits it again | `pending`, `cancelled` |
+| `cancelled` | with a reason | |
+
+The rules and their reasons: `docs/decisions/credit-notes.md`.
+
+- **Which invoices:** finalized, with the goods gone (`409 CREDIT_NOTE_INVOICE` otherwise: cancel it instead). Repair and
+  warranty claims' invoices are reversed in their own modules. Imported ones can be credited: it is the only way to correct them.
+- `goodsReturn` lines give a quantity and the returned units; `amountOnly` lines an amount with VAT, also of the service
+  charge. `GET /creditable?invoiceId=` (and `/:id/creditable` when editing) lists what is left, line by line.
+- **Money:** shares of the invoice's stored amounts (`#money/creditAmounts.ts`, copied to the client). `409 CREDIT_LIMIT`
+  beyond what is left.
+- **Stock:** approving calls `returnIssued` into the picked warehouse, puts the units back in stock and releases their
+  picks (`credit-notes.service.return.ts`); the invoice and its delivery note still show them (`shownPicks`).
+- Imported old notes (`isImported`) are read only and moved no stock.
+
 ## Sales overview
 
-Read only (`SALES_OVERVIEW.VIEW`). Each order's documents, amount, `stage` and `steps` are worked out on every read
+Read only (`SALES_OVERVIEW.VIEW`). Each order's documents, amount, `credited`, `stage` and `steps` are worked out on every read
 (`sales-overview.rules.lifecycle.ts`); search and sort are one SQL query (`sales-overview.service.query.ts`,
 `sales-overview.rules.search.ts`). Changes nothing.
 

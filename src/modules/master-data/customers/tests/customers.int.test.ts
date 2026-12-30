@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import type { App } from "#app.js"
 import { db } from "#core/db.js"
-import { cleanupTestUsers, signIn, startApp, waitForChange, type TestUser } from "#test/helpers.js"
+import { cleanupTestUsers, keepUserDropdown, pickDropdownUsers, signIn, startApp, waitForChange, type TestUser } from "#test/helpers.js"
 
 let app: App
 let user: TestUser // can view, create, edit and delete customers
@@ -55,7 +55,6 @@ describe("customers", () => {
       notes: "Delivers on Mondays",
       isCommissioned: false,
       isActive: true,
-      isDormant: false,
       lastInvoiceDate: null,
       totalInvoices: 0,
       createdBy: user.id,
@@ -66,23 +65,41 @@ describe("customers", () => {
   })
 
   it("ignores the system columns in a request", async () => {
-    const system = { isActive: false, isDormant: true, lastInvoiceDate: "2020-01-01T00:00:00.000Z", totalInvoices: 99 }
+    const system = { isActive: false, lastInvoiceDate: "2020-01-01T00:00:00.000Z", totalInvoices: 99 }
     const created = await app.inject({
       method: "POST",
       url: "/api/v1/customers",
       headers: { cookie: user.cookie },
       payload: { ...body, code: `${code}-SYS`, district: null, ...system }, // no district: the filter tests expect one match
     })
-    expect(created.json()).toMatchObject({ isActive: true, isDormant: false, lastInvoiceDate: null, totalInvoices: 0 })
+    expect(created.json()).toMatchObject({ isActive: true, lastInvoiceDate: null, totalInvoices: 0 })
     const edited = await app.inject({ method: "PATCH", url: `/api/v1/customers/${created.json().id}`, headers: { cookie: user.cookie }, payload: system })
-    expect(edited.json()).toMatchObject({ isActive: true, isDormant: false, lastInvoiceDate: null, totalInvoices: 0 })
+    expect(edited.json()).toMatchObject({ isActive: true, lastInvoiceDate: null, totalInvoices: 0 })
   })
 
   it("creates a customer without an address", async () => {
-    const payload = { code: `${code}-B2C`, type: "B2C", name: `${name} walk-in`, country: "LKA" }
+    const payload = { code: `${code}-B2C`, type: "B2C", name: `${name} walk-in` }
     const res = await app.inject({ method: "POST", url: "/api/v1/customers", headers: { cookie: user.cookie }, payload })
     expect(res.statusCode).toBe(201)
-    expect(res.json()).toMatchObject({ city: null, district: null, province: null })
+    expect(res.json()).toMatchObject({ city: null, district: null, province: null, country: null, salesPerson: null, birthdays: [] })
+  })
+
+  it("keeps the SLSEA number, birthdays and a sales person from the dropdown", async () => {
+    const restore = await keepUserDropdown("SALES_PERSON")
+    try {
+      const save = (payload: object) => app.inject({ method: "PATCH", url: `/api/v1/customers/${id}`, headers: { cookie: user.cookie }, payload })
+      const details = { seaRegistrationNumber: "SLSEA/SBS/00309", birthdays: [{ role: "Director", name: "Nimal Perera", date: "1980-02-29" }] }
+      await pickDropdownUsers("SALES_PERSON", [])
+      expect((await save({ salesPersonId: viewer.id })).statusCode).toBe(400)
+      await pickDropdownUsers("SALES_PERSON", [viewer.id])
+      const saved = await save({ ...details, salesPersonId: viewer.id })
+      expect(saved.json()).toMatchObject({ ...details, salesPerson: { id: viewer.id } })
+      // No longer in the dropdown: stays on the customer.
+      await pickDropdownUsers("SALES_PERSON", [])
+      expect((await save({ salesPersonId: viewer.id })).statusCode).toBe(200)
+    } finally {
+      await restore()
+    }
   })
 
   it("needs CUSTOMERS.CREATE to create", async () => {

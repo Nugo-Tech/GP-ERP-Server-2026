@@ -3,6 +3,7 @@ import { BadRequestError } from "#http/errors.js"
 import { calculateAmounts, fromHundredths, toHundredths } from "#money/cents.js"
 import { CALCULATION_VERSION, lineVatRate } from "#money/documentAmounts.js"
 import { roundMoney } from "#money/lineAmounts.js"
+import { assertQuantityFits } from "#money/quantities.js"
 import type { QuotationItemInput } from "#modules/sales/quotations/quotations.schema.js"
 import type { Settings } from "#modules/admin/settings/settings.service.js"
 
@@ -58,7 +59,7 @@ export async function buildLines(
   const productIds = [...new Set(items.map((item) => item.productId))]
   const products = await tx.product.findMany({
     where: { id: { in: productIds } },
-    select: { id: true, sku: true, title: true, price: true, cost: true, vatRate: true, warrantyMonths: true, trackingType: true, isDeleted: true },
+    select: { id: true, sku: true, title: true, price: true, cost: true, vatRate: true, warrantyMonths: true, trackingType: true, soldInFractions: true, isDeleted: true },
   })
   const byId = new Map(products.map((product) => [product.id, product]))
   const trackingTypeOf = (productId: string) => trackingTypesBefore.get(productId) ?? byId.get(productId)?.trackingType
@@ -71,13 +72,14 @@ export async function buildLines(
   const inputs = items.map((item, index) => {
     const product = byId.get(item.productId)
     if (!product || product.isDeleted) throw new BadRequestError(`Line ${index + 1}: product ${item.productId} doesn't exist or is deleted`)
+    assertQuantityFits(product, item.quantity)
     const quotedRate = vat.quotedRates.get(product.id)
     const productRate = product.vatRate === null ? null : toHundredths(product.vatRate)
     return {
       item,
       product,
-      // What documentAmounts calculates with, in hundredths (cents, or hundredths of a %).
-      quantity: BigInt(item.quantity),
+      // What documentAmounts calculates with, in hundredths (of a unit, cents, or hundredths of a %).
+      quantity: toHundredths(item.quantity),
       unitPrice: toHundredths(roundMoney(item.unitPrice ?? product.price)),
       discountType: item.discountType,
       discountValue: toHundredths(roundMoney(item.discountValue)),

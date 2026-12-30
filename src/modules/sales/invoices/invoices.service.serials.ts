@@ -1,6 +1,7 @@
 import type { Prisma, TrackingType } from "#generated/prisma/client.js"
 import { db } from "#core/db.js"
 import { NotFoundError } from "#http/errors.js"
+import { sumQuantities } from "#money/quantities.js"
 import type { Actor } from "#security/auth.plugin.js"
 import { SerialItemsNotAvailableError } from "#modules/warehouse/serial-items/serial-items.errors.js"
 import { findUnitId, lockUnitRows, moveUnits, registerUnits, recordWarehouseOfUnits } from "#modules/warehouse/serial-items/serial-items.service.units.js"
@@ -58,7 +59,7 @@ export async function scanSerial(invoiceId: number, { code, warehouseId, newSeri
     if (newSerialProductId === undefined) throw new SerialNotFoundError(code)
     const line = lines.find((row) => row.productId === newSerialProductId)
     if (!line) throw new SerialNotAvailableError(`Product ${newSerialProductId} isn't on this invoice`)
-    if (room(line.productId) <= 0) throw new SerialNotAvailableError(`All ${quantityOf(lines, line.productId)} of ${line.product.sku} are scanned`)
+    if (room(line.productId) < 1) throw new SerialNotAvailableError(`All ${quantityOf(lines, line.productId)} of ${line.product.sku} are scanned`)
     const [unit] = await registerUnits(
       tx,
       line.productId,
@@ -100,7 +101,7 @@ export async function backToDraft(tx: Tx, invoiceId: number, actor: Actor) {
  * After a draft's lines are replaced: a product whose lines are gone, or now take fewer units than are scanned, loses
  * its scanned units (the warehouse scans it again).
  */
-export async function releasePicksBeyondLines(tx: Tx, invoiceId: number, lines: readonly { productId: string; quantity: number }[], actor: Actor) {
+export async function releasePicksBeyondLines(tx: Tx, invoiceId: number, lines: readonly { productId: string; quantity: Prisma.Decimal }[], actor: Actor) {
   const scanned = await scannedPerProduct(tx, invoiceId)
   const over = [...scanned].filter(([productId, count]) => count > quantityOf(lines, productId)).map(([productId]) => productId)
   if (over.length > 0) await release(tx, { invoiceId, productId: { in: over } }, actor)
@@ -109,7 +110,11 @@ export async function releasePicksBeyondLines(tx: Tx, invoiceId: number, lines: 
 /** Cancelling a draft: its picks are released. */
 export const releaseAllPicks = (tx: Tx, invoiceId: number, actor: Actor) => release(tx, { invoiceId }, actor)
 
-type ScannedLine = { productId: string; quantity: number; trackingType: TrackingType; product: { sku: string } }
+/** Units returned on a credit note are no longer the invoice's: only their picks are released. */
+export const releasePicksOfUnits = (tx: Tx, invoiceId: number, serialItemIds: readonly number[], actor: Actor) =>
+  release(tx, { invoiceId, serialItemId: { in: [...serialItemIds] } }, actor)
+
+type ScannedLine = { productId: string; quantity: Prisma.Decimal; trackingType: TrackingType; product: { sku: string } }
 
 /**
  * Every serial-tracked line must have exactly its quantity scanned (409 SERIALS_MISSING otherwise), before the item
@@ -119,7 +124,7 @@ export async function assertSerialsScanned(tx: Tx, invoiceId: number, lines: rea
   const picks = await tx.invoiceSerialItem.findMany({ where: { invoiceId, ...livePick }, select: { productId: true, serialItemId: true } })
   const missing = lines
     .filter((line) => line.trackingType === "serial")
-    .map((line) => ({ sku: line.product.sku, quantity: line.quantity, scanned: picks.filter((pick) => pick.productId === line.productId).length }))
+    .map((line) => ({ sku: line.product.sku, quantity: line.quantity.toNumber(), scanned: picks.filter((pick) => pick.productId === line.productId).length }))
     .filter((line) => line.scanned !== line.quantity)
   if (missing.length > 0) throw new SerialsMissingError(missing)
   return picks
@@ -178,9 +183,9 @@ async function lockDraft(tx: Tx, invoiceId: number, warrantyClaim: boolean) {
   return { draftNumber: invoice.draftNumber, lines: invoice.items }
 }
 
-/** How many units the invoice's lines of a product take, added up over its lines. */
-function quantityOf(lines: readonly { productId: string; quantity: number }[], productId: string) {
-  return lines.filter((line) => line.productId === productId).reduce((total, line) => total + line.quantity, 0)
+/** How much of a product the invoice's lines take, added up over its lines: a unit is scanned while a whole one is left. */
+function quantityOf(lines: readonly { productId: string; quantity: Prisma.Decimal }[], productId: string) {
+  return sumQuantities(lines.filter((line) => line.productId === productId).map((line) => line.quantity)).toNumber()
 }
 
 /** Units scanned on the invoice, per product. */
@@ -244,7 +249,7 @@ async function pickableUnits(tx: Tx, invoiceId: number, ids: readonly number[], 
     else if (pick) problems.push(`${unit.serialNumber} is on ${pick.invoice.invoiceNumber ?? pick.invoice.draftNumber}`)
     else if (hold) problems.push(`${unit.serialNumber} is held for repair ${hold.repair.repairNumber}`)
     else if (unit.status !== "inStock") problems.push(`${unit.serialNumber} is ${unit.status === "sold" ? "sold" : "no longer in stock"}`)
-    else if (left <= 0) problems.push(`All ${quantityOf(lines, unit.productId)} of ${unit.product.sku} are scanned`)
+    else if (left < 1) problems.push(`All ${quantityOf(lines, unit.productId)} of ${unit.product.sku} are scanned`)
     else {
       takenNow.set(unit.productId, (takenNow.get(unit.productId) ?? 0) + 1)
       added.push({ serialItemId: unit.id, serialNumber: unit.serialNumber, sku: unit.product.sku, productId: unit.productId })

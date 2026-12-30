@@ -31,25 +31,54 @@ export async function salesSummary(query: SalesSummaryQuery) {
     FROM "Invoice" i JOIN "Customer" c ON c.id = i."customerId"
     WHERE ${filters} AND ${when}
     GROUP BY day`
+  // Under its invoice's branch, type and customer, so each group's sales are its invoices less its credit notes.
+  const credited = (from: Prisma.Sql) =>
+    Prisma.sql`cn.status = 'approved' AND NOT cn."isDeleted" AND cn."approvedAt" >= ${from} AND cn."approvedAt" < ${end}`
   const signedNet = (net: Prisma.Sql) =>
     Prisma.sql`coalesce(sum(${net}) FILTER (WHERE ${sold(monthStart)}), 0) - coalesce(sum(${net}) FILTER (WHERE ${cancelled(monthStart)}), 0)`
 
-  const [salesDays, cancelledDays, categories, customers] = await Promise.all([
+  const [salesDays, cancelledDays, creditedDays, categories, customers] = await Promise.all([
     byDay("finalizedAt", sold(start)),
     byDay("cancelledAt", cancelled(start)),
+    db.$queryRaw<DayRow[]>`
+      SELECT to_char(cn."approvedAt" AT TIME ZONE ${timezone}, 'YYYY-MM-DD') AS day, count(*)::int AS count,
+             sum(cn."grandTotal" - cn."taxTotal") AS net, sum(cn."taxTotal") AS vat, sum(cn."grandTotal") AS total
+      FROM "CreditNote" cn JOIN "Invoice" i ON i.id = cn."invoiceId" JOIN "Customer" c ON c.id = i."customerId"
+      WHERE ${filters} AND ${credited(start)}
+      GROUP BY day`,
     db.$queryRaw<{ name: string; net: Prisma.Decimal }[]>`
-      SELECT coalesce(cat.name, 'No category') AS name, ${signedNet(Prisma.sql`it."lineTotal" - it."taxAmount"`)} AS net
-      FROM "Invoice" i JOIN "Customer" c ON c.id = i."customerId"
-      JOIN "InvoiceItem" it ON it."invoiceId" = i.id AND it."isDeleted" = false
-      JOIN "Product" p ON p.id = it."productId" LEFT JOIN "Category" cat ON cat.id = p."categoryId"
-      WHERE ${filters} AND ((${sold(monthStart)}) OR (${cancelled(monthStart)}))
+      WITH products AS (
+        SELECT it."productId", ${signedNet(Prisma.sql`it."lineTotal" - it."taxAmount"`)} AS net
+        FROM "Invoice" i JOIN "Customer" c ON c.id = i."customerId"
+        JOIN "InvoiceItem" it ON it."invoiceId" = i.id AND it."isDeleted" = false
+        WHERE ${filters} AND ((${sold(monthStart)}) OR (${cancelled(monthStart)}))
+        GROUP BY 1
+        UNION ALL
+        SELECT it."productId", -sum(it."lineTotal" - it."taxAmount")
+        FROM "CreditNote" cn JOIN "Invoice" i ON i.id = cn."invoiceId" JOIN "Customer" c ON c.id = i."customerId"
+        JOIN "CreditNoteItem" it ON it."creditNoteId" = cn.id AND it."isDeleted" = false AND NOT it."isServiceCharge"
+        WHERE ${filters} AND ${credited(monthStart)}
+        GROUP BY 1
+      )
+      SELECT coalesce(cat.name, 'No category') AS name, sum(s.net) AS net
+      FROM products s JOIN "Product" p ON p.id = s."productId" LEFT JOIN "Category" cat ON cat.id = p."categoryId"
       GROUP BY 1
       ORDER BY net DESC, name`,
     db.$queryRaw<{ id: string; name: string; salesPerson: string | null; net: Prisma.Decimal; invoiceCount: number }[]>`
-      SELECT c.id, c.name, u.name AS "salesPerson", ${signedNet(Prisma.sql`i."grandTotal" - i."taxTotal"`)} AS net,
-             (count(*) FILTER (WHERE ${sold(monthStart)}))::int AS "invoiceCount"
-      FROM "Invoice" i JOIN "Customer" c ON c.id = i."customerId" LEFT JOIN "User" u ON u.id = c."salesPersonId"
-      WHERE ${filters} AND ((${sold(monthStart)}) OR (${cancelled(monthStart)}))
+      WITH customers AS (
+        SELECT i."customerId", ${signedNet(Prisma.sql`i."grandTotal" - i."taxTotal"`)} AS net,
+               count(*) FILTER (WHERE ${sold(monthStart)}) AS invoices
+        FROM "Invoice" i JOIN "Customer" c ON c.id = i."customerId"
+        WHERE ${filters} AND ((${sold(monthStart)}) OR (${cancelled(monthStart)}))
+        GROUP BY 1
+        UNION ALL
+        SELECT i."customerId", -sum(cn."grandTotal" - cn."taxTotal"), 0
+        FROM "CreditNote" cn JOIN "Invoice" i ON i.id = cn."invoiceId" JOIN "Customer" c ON c.id = i."customerId"
+        WHERE ${filters} AND ${credited(monthStart)}
+        GROUP BY 1
+      )
+      SELECT c.id, c.name, u.name AS "salesPerson", sum(s.net) AS net, sum(s.invoices)::int AS "invoiceCount"
+      FROM customers s JOIN "Customer" c ON c.id = s."customerId" LEFT JOIN "User" u ON u.id = c."salesPersonId"
       GROUP BY c.id, u.name
       ORDER BY net DESC, c.name
       LIMIT 10`,
@@ -58,15 +87,18 @@ export async function salesSummary(query: SalesSummaryQuery) {
   const monthRows = months.map((each) => {
     const sales = sumOf(salesDays.filter((row) => row.day.startsWith(each)))
     const cancels = sumOf(cancelledDays.filter((row) => row.day.startsWith(each)))
+    const credits = sumOf(creditedDays.filter((row) => row.day.startsWith(each)))
     return {
       month: each,
       invoiceCount: sales.count,
       cancelledCount: cancels.count,
+      creditNoteCount: credits.count,
       salesNet: sales.net,
       cancelledNet: cancels.net,
-      net: sales.net.minus(cancels.net),
-      vat: sales.vat.minus(cancels.vat),
-      totalWithVat: sales.total.minus(cancels.total),
+      creditedNet: credits.net,
+      net: sales.net.minus(cancels.net).minus(credits.net),
+      vat: sales.vat.minus(cancels.vat).minus(credits.vat),
+      totalWithVat: sales.total.minus(cancels.total).minus(credits.total),
     }
   })
   const shown = monthRows.slice(0, MONTHS).map((row, index) => ({ ...row, changePercent: percentChange(row.net, monthRows[index + 1]!.net) }))
@@ -76,7 +108,9 @@ export async function salesSummary(query: SalesSummaryQuery) {
     daysOf(each, now.today).map((date) => {
       const sales = salesDays.find((row) => row.day === date)
       const cancels = cancelledDays.find((row) => row.day === date)
-      return { date, salesNet: sales?.net ?? zero(), net: (sales?.net ?? zero()).minus(cancels?.net ?? zero()) }
+      const credits = creditedDays.find((row) => row.day === date)
+      const salesNet = sales?.net ?? zero()
+      return { date, salesNet, net: salesNet.minus(cancels?.net ?? zero()).minus(credits?.net ?? zero()) }
     })
   const days = daysIn(month)
   const daysWithSales = days.filter((day) => !day.salesNet.isZero()).length
@@ -88,6 +122,7 @@ export async function salesSummary(query: SalesSummaryQuery) {
       ...row,
       salesNet: money(row.salesNet),
       cancelledNet: money(row.cancelledNet),
+      creditedNet: money(row.creditedNet),
       net: money(row.net),
       vat: money(row.vat),
       totalWithVat: money(row.totalWithVat),
@@ -100,6 +135,8 @@ export async function salesSummary(query: SalesSummaryQuery) {
       invoiceCount: chosen.invoiceCount,
       cancelledCount: chosen.cancelledCount,
       cancelledNet: money(chosen.cancelledNet),
+      creditNoteCount: chosen.creditNoteCount,
+      creditedNet: money(chosen.creditedNet),
       growthPercent: chosen.changePercent,
       averagePerDay: money(averagePerDay(chosen.net, daysWithSales)),
       highestDay: highestDay && { date: highestDay.date, net: money(highestDay.net) },

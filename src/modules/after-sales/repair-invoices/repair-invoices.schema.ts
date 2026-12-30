@@ -3,6 +3,7 @@ import { money, dateOnly } from "#http/fields.js"
 import { pageQuery, pageResult, documentListLimit, onlySearchesAbove100, searchText } from "#http/pagination.js"
 import { documentCustomer, invoiceItem, invoiceStatus, paymentMethod } from "#modules/sales/invoices/invoices.schema.js"
 import { paymentProblems } from "#modules/sales/invoices/invoices.rules.js"
+import { quotationStatus } from "#modules/sales/quotations/quotations.schema.js"
 import { repairReceivedNoteStatus } from "#modules/after-sales/repair-received-notes/repair-received-notes.schema.js"
 import { repairStatus } from "#modules/after-sales/repairs/repairs.schema.js"
 
@@ -19,8 +20,8 @@ export const repairInvoiceIdParams = z.object({ id: intId })
 
 const person = z.object({ id: z.string(), name: z.string() })
 
-// What a list row shows of the repair and its repair received note.
-const repairSummary = z.object({
+// What a list row shows of the repair and its repair received note. Repair quotations show the same.
+export const repairSummary = z.object({
   id: z.number().int(),
   repairNumber: z.string(),
   status: repairStatus,
@@ -44,6 +45,8 @@ export const repairInvoiceSummary = z.object({
   customer: person.extend({ code: z.string() }),
   repairId: z.number().int(),
   repair: repairSummary,
+  quotationId: z.number().int().nullable().describe("The repair quotation it was made from; null when made without one"),
+  quotation: z.object({ id: z.number().int(), quotationNumber: z.string(), status: quotationStatus }).nullable(),
   paymentMethod: paymentMethod.nullable(),
   paymentDetails: z.string().nullable(),
   dueDate: dateOnly,
@@ -108,7 +111,7 @@ export const listRepairInvoicesQuery = pageQuery
     limit: documentListLimit,
     q: searchText
       .optional()
-      .describe("Every word (3+ characters) must match part of the invoice or draft number, the repair or note number, or the customer's code or name"),
+      .describe("Every word (3+ characters) must match part of the invoice or draft number, the quotation, repair or note number, or the customer's code or name"),
     since: dateOnly.optional().describe("Created on or after this day (UTC), plus every older draft: a list's usual window"),
     status: invoiceStatus.optional(),
   })
@@ -121,7 +124,7 @@ export const partPriceInput = z.object({
 
 const repairInvoiceFields = z.object({
   customerId: customerId.describe("Who pays. Left out on create: the note's customer (a non-GP note has none: required)"),
-  paymentMethod: paymentMethod.describe("How it was paid (it is invoiced once paid)"),
+  paymentMethod: paymentMethod.nullable().describe("How it was paid (it is invoiced once paid). Only a free invoice (0.00) may have none (400)"),
   paymentDetails: text(200).nullable().describe("Cheque number and bank, or the bank of a transfer"),
   dueDate: dateOnly.describe("Today when left out on create"),
   notes: text(2000).nullable().describe("Internal, not printed"),
@@ -136,7 +139,11 @@ const repairInvoiceFields = z.object({
 export const createRepairInvoiceBody = repairInvoiceFields
   .extend({
     repairId: intId.describe("A completed repair without an invoice that isn't cancelled"),
+    quotationId: intId
+      .optional()
+      .describe("The repair's quotation (GET /repair-quotations), confirmed, or 0.00: the customer, prices and charge are then its own, so they aren't sent"),
     customerId: repairInvoiceFields.shape.customerId.optional(),
+    paymentMethod: repairInvoiceFields.shape.paymentMethod.default(null),
     paymentDetails: repairInvoiceFields.shape.paymentDetails.default(null),
     dueDate: repairInvoiceFields.shape.dueDate.optional(),
     notes: repairInvoiceFields.shape.notes.default(null),
@@ -146,6 +153,11 @@ export const createRepairInvoiceBody = repairInvoiceFields
   .superRefine((body, ctx) => {
     for (const [field, message] of Object.entries(paymentProblems("service", body.paymentMethod, body.paymentDetails))) {
       ctx.addIssue({ code: "custom", path: [field], message })
+    }
+    if (body.quotationId === undefined) return
+    for (const field of ["customerId", "serviceCharge", "prices"] as const) {
+      const sent = field === "prices" ? body.prices.length > 0 : body[field] !== undefined
+      if (sent) ctx.addIssue({ code: "custom", path: [field], message: "Comes from the quotation: leave it out" })
     }
   })
 

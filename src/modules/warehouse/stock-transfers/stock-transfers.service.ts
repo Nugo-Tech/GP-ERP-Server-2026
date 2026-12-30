@@ -3,6 +3,7 @@ import { db } from "#core/db.js"
 import { BadRequestError, NotFoundError } from "#http/errors.js"
 import { paginate, searchWords } from "#http/pagination.js"
 import { documentMadeWith } from "#http/requestKey.js"
+import { NO_QUANTITY, assertQuantityFits, sumQuantities } from "#money/quantities.js"
 import type { Actor } from "#security/auth.plugin.js"
 import { approveOnSave, listApprovals, recordApproval, savedStatus } from "#modules/admin/approvals/approvals.service.js"
 import { nextDocumentNumber } from "#modules/system/numbers/numbers.service.js"
@@ -248,8 +249,8 @@ export async function sendShipment(id: number, { remarks, items }: BatchBody, ac
     })
     const remarksText = `Sent on ${transfer.stockTransferNumber} (shipment ${shipment.shipmentNo})`
     for (const { line, item } of lines) {
-      const left = line.quantity - line.sentQuantity
-      if (item.quantity > left) {
+      const left = line.quantity.sub(line.sentQuantity)
+      if (item.quantity.gt(left)) {
         throw new StockTransferQuantityError(`${line.product.sku}: ${item.quantity} to send, but only ${left} left on line ${line.lineNo}`)
       }
       await tx.stockTransferItem.update({ where: { id: line.id }, data: { sentQuantity: { increment: item.quantity }, modifiedBy: actor.id, modifiedAt: new Date() } })
@@ -290,8 +291,8 @@ export async function receiveGoods(id: number, { remarks, items }: BatchBody, ac
     })
     const remarksText = `Received on ${transfer.stockTransferNumber} (receipt ${receipt.receiptNo})`
     for (const { line, item } of lines) {
-      const inTransit = line.sentQuantity - line.receivedQuantity
-      if (item.quantity > inTransit) {
+      const inTransit = line.sentQuantity.sub(line.receivedQuantity)
+      if (item.quantity.gt(inTransit)) {
         throw new StockTransferQuantityError(`${line.product.sku}: ${item.quantity} received, but only ${inTransit} in transit on line ${line.lineNo}`)
       }
       await tx.stockTransferItem.update({
@@ -327,8 +328,8 @@ export async function invoiceStockOnTransfers(tx: Prisma.TransactionClient, invo
     select: { productId: true, quantity: true, receivedQuantity: true, stockTransfer: { select: { stockTransferNumber: true } } },
   })
   return lines
-    .map((line) => ({ productId: line.productId, quantity: line.quantity - line.receivedQuantity, stockTransferNumber: line.stockTransfer.stockTransferNumber }))
-    .filter((line) => line.quantity > 0)
+    .map((line) => ({ productId: line.productId, quantity: line.quantity.sub(line.receivedQuantity), stockTransferNumber: line.stockTransfer.stockTransferNumber }))
+    .filter((line) => line.quantity.gt(0))
 }
 
 // ─── Helpers ───
@@ -371,11 +372,12 @@ async function lockForLines(tx: Tx, lines: readonly Line[]) {
 async function assertLines(tx: Tx, lines: readonly Line[], transferId: number | null) {
   const products = await tx.product.findMany({
     where: { id: { in: [...new Set(lines.map((line) => line.productId))] } },
-    select: { id: true, sku: true, isDeleted: true },
+    select: { id: true, sku: true, soldInFractions: true, isDeleted: true },
   })
   for (const line of lines) {
     const product = products.find((row) => row.id === line.productId)
     if (!product || product.isDeleted) throw new BadRequestError(`Product ${line.productId} doesn't exist or is deleted`)
+    assertQuantityFits(product, line.quantity)
   }
 
   for (const line of lines) {
@@ -394,8 +396,8 @@ async function assertLines(tx: Tx, lines: readonly Line[], transferId: number | 
     const number = invoice.invoiceNumber ?? `Invoice ${line.invoiceId}`
     if (invoice.status !== "finalized") throw new StockTransferInvoiceError(`${number} isn't finalized, so it has no committed stock to move`)
     if (invoice.deliveryNotes.length === 0) throw new StockTransferInvoiceError(`${number} has no draft delivery note: it is already issued or cancelled`)
-    const sold = invoice.items.reduce((total, item) => total + item.quantity, 0)
-    if (sold === 0) throw new StockTransferInvoiceError(`${sku} isn't on ${number}`)
+    const sold = sumQuantities(invoice.items.map((item) => item.quantity))
+    if (sold.isZero()) throw new StockTransferInvoiceError(`${sku} isn't on ${number}`)
     const elsewhere = await tx.stockTransferItem.findMany({
       where: {
         invoiceId: line.invoiceId,
@@ -405,8 +407,8 @@ async function assertLines(tx: Tx, lines: readonly Line[], transferId: number | 
       },
       select: { quantity: true, receivedQuantity: true },
     })
-    const movable = sold - elsewhere.reduce((total, other) => total + other.quantity - other.receivedQuantity, 0)
-    if (line.quantity > movable) {
+    const movable = sold.sub(sumQuantities(elsewhere.map((other) => other.quantity.sub(other.receivedQuantity))))
+    if (line.quantity.gt(movable)) {
       throw new StockTransferQuantityError(`${number} has ${movable} of ${sku} that can be moved (${sold} sold, the rest on other transfers)`)
     }
   }
@@ -446,19 +448,19 @@ async function releaseLines(tx: Tx, warehouseId: number, lines: readonly Line[],
 function difference(held: readonly Line[], wanted: readonly Line[]) {
   const key = (line: Line) => `${line.productId}|${line.invoiceId ?? ""}`
   const totals = new Map<string, Line>()
-  for (const line of held) totals.set(key(line), { ...line, quantity: (totals.get(key(line))?.quantity ?? 0) - line.quantity })
-  for (const line of wanted) totals.set(key(line), { ...line, quantity: (totals.get(key(line))?.quantity ?? 0) + line.quantity })
+  for (const line of held) totals.set(key(line), { ...line, quantity: (totals.get(key(line))?.quantity ?? NO_QUANTITY).sub(line.quantity) })
+  for (const line of wanted) totals.set(key(line), { ...line, quantity: (totals.get(key(line))?.quantity ?? NO_QUANTITY).add(line.quantity) })
   const changes = [...totals.values()]
   return {
-    less: changes.filter((line) => line.quantity < 0).map((line) => ({ ...line, quantity: -line.quantity })),
-    more: changes.filter((line) => line.quantity > 0),
+    less: changes.filter((line) => line.quantity.lt(0)).map((line) => ({ ...line, quantity: line.quantity.neg() })),
+    more: changes.filter((line) => line.quantity.gt(0)),
   }
 }
 
 /** One change per product, quantities added up (the stock module takes each product once per movement). */
-function byProduct(lines: readonly { productId: string; quantity: number }[]): StockChange[] {
-  const totals = new Map<string, number>()
-  for (const { productId, quantity } of lines) totals.set(productId, (totals.get(productId) ?? 0) + quantity)
+function byProduct(lines: readonly { productId: string; quantity: Prisma.Decimal }[]): StockChange[] {
+  const totals = new Map<string, Prisma.Decimal>()
+  for (const { productId, quantity } of lines) totals.set(productId, (totals.get(productId) ?? NO_QUANTITY).add(quantity))
   return [...totals].map(([productId, quantity]) => ({ productId, quantity }))
 }
 

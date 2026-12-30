@@ -6,7 +6,7 @@ import type { ItemReportQuery } from "./item-report.schema.js"
 
 export async function itemReport(query: ItemReportQuery) {
   const where = await linesIn(query)
-  const [rows, sums] = await Promise.all([
+  const [rows, sums, creditNotes] = await Promise.all([
     db.invoiceItem.findMany({
       where,
       orderBy: [{ invoice: { finalizedAt: "desc" } }, { invoiceId: "desc" }, { lineNo: "asc" }],
@@ -25,7 +25,16 @@ export async function itemReport(query: ItemReportQuery) {
       _count: true,
       _sum: { quantity: true, subtotal: true, discountAmount: true, taxAmount: true, lineTotal: true },
     }),
+    creditedLines(query),
   ])
+  const totals = {
+    lines: sums._count,
+    quantity: sums._sum.quantity ?? zero(),
+    subtotal: sums._sum.subtotal ?? zero(),
+    discount: sums._sum.discountAmount ?? zero(),
+    vat: sums._sum.taxAmount ?? zero(),
+    total: sums._sum.lineTotal ?? zero(),
+  }
   return {
     rows: rows.map(({ invoice, product, ...row }) => ({
       ...row,
@@ -37,9 +46,73 @@ export async function itemReport(query: ItemReportQuery) {
       sku: product.sku,
       productName: product.title,
     })),
+    totals,
+    creditNotes,
+    net: {
+      quantity: totals.quantity.sub(creditNotes.totals.quantity),
+      subtotal: totals.subtotal.sub(creditNotes.totals.subtotal),
+      discount: totals.discount.sub(creditNotes.totals.discount),
+      vat: totals.vat.sub(creditNotes.totals.vat),
+      total: totals.total.sub(creditNotes.totals.total),
+    },
+  }
+}
+
+/**
+ * The lines of the credit notes approved in the period, chosen by the same filters. A credited service charge is no
+ * item, as on the invoices. Only goods that came back count as quantity.
+ */
+async function creditedLines(query: ItemReportQuery) {
+  const { start, end } = await periodOf(query)
+  const creditNote = { status: "approved", isDeleted: false, approvedAt: { gte: start, lt: end }, invoice: ofInvoices(query) } satisfies Prisma.CreditNoteWhereInput
+  const where = { isDeleted: false, isServiceCharge: false, creditNote, ...itemsLike(query) } satisfies Prisma.CreditNoteItemWhereInput
+  const [rows, sums, returned] = await Promise.all([
+    db.creditNoteItem.findMany({
+      where,
+      orderBy: [{ creditNote: { approvedAt: "desc" } }, { creditNoteId: "desc" }, { lineNo: "asc" }],
+      select: {
+        id: true,
+        creditNoteId: true,
+        quantity: true,
+        description: true,
+        unitPrice: true,
+        subtotal: true,
+        discountAmount: true,
+        taxAmount: true,
+        lineTotal: true,
+        creditNote: {
+          select: {
+            creditNoteNumber: true,
+            type: true,
+            approvedAt: true,
+            customer: { select: { name: true } },
+            invoice: { select: { invoiceNumber: true, salesManager: { select: { name: true } } } },
+          },
+        },
+        product: { select: { sku: true, title: true, category: { select: { name: true } } } },
+      },
+    }),
+    db.creditNoteItem.aggregate({ where, _count: true, _sum: { subtotal: true, discountAmount: true, taxAmount: true, lineTotal: true } }),
+    db.creditNoteItem.aggregate({ where: { ...where, creditNote: { ...creditNote, type: "goodsReturn" } }, _sum: { quantity: true } }),
+  ])
+  return {
+    rows: rows.map(({ creditNote: note, product, quantity, ...row }) => ({
+      ...row,
+      quantity: note.type === "goodsReturn" ? quantity : zero(),
+      creditNoteNumber: note.creditNoteNumber,
+      type: note.type,
+      // Always set on an approved note; the fallback only satisfies the types. So does the product's: only a service charge has none.
+      date: note.approvedAt ?? new Date(0),
+      invoiceNumber: note.invoice.invoiceNumber ?? "",
+      salesManagerName: note.invoice.salesManager.name,
+      customerName: note.customer.name,
+      sku: product?.sku ?? "",
+      productName: product?.title ?? "",
+      categoryName: product?.category.name ?? "",
+    })),
     totals: {
       lines: sums._count,
-      quantity: sums._sum.quantity ?? 0,
+      quantity: returned._sum.quantity ?? zero(),
       subtotal: sums._sum.subtotal ?? zero(),
       discount: sums._sum.discountAmount ?? zero(),
       vat: sums._sum.taxAmount ?? zero(),
@@ -78,35 +151,50 @@ export async function itemReportDetails(query: ItemReportQuery) {
 }
 
 async function linesIn(query: ItemReportQuery) {
-  const { from, to, branch, type, customer, salesManager, paymentMethod, product, category, minAmount, maxAmount } = query
+  const { from, to, minAmount, maxAmount } = query
   checkPeriod(from, to)
   checkAmountRange(minAmount, maxAmount)
-  const { timezone } = await getSettings()
-  // The two days' midnights in the company's timezone, worked out by the database like the other date filters.
-  const [period] = await db.$queryRaw<{ start: Date; end: Date }[]>`
-    SELECT (${from}::date::timestamp AT TIME ZONE ${timezone}) AS start,
-           ((${to}::date + 1)::timestamp AT TIME ZONE ${timezone}) AS "end"`
-  if (!period) throw new Error("The period could not be worked out")
+  const { start, end } = await periodOf(query)
   const where = {
     isDeleted: false,
-    invoice: {
-      status: "finalized",
-      isDeleted: false,
-      finalizedAt: { gte: period.start, lt: period.end },
-      ...(branch === undefined ? {} : { branchId: branch }),
-      ...(type === undefined ? {} : { type }),
-      ...(customer === undefined ? {} : { customerId: customer }),
-      ...(salesManager === undefined ? {} : { salesManagerId: salesManager }),
-      ...(paymentMethod === undefined ? {} : { paymentMethod }),
-    },
+    invoice: { ...ofInvoices(query), status: "finalized", finalizedAt: { gte: start, lt: end } },
+    ...itemsLike(query),
+  } satisfies Prisma.InvoiceItemWhereInput
+  checkLineCount(await db.invoiceItem.count({ where }))
+  return where
+}
+
+/** Which invoices the filters choose, whatever their date. */
+function ofInvoices({ branch, type, customer, salesManager, paymentMethod }: ItemReportQuery) {
+  return {
+    isDeleted: false,
+    ...(branch === undefined ? {} : { branchId: branch }),
+    ...(type === undefined ? {} : { type }),
+    ...(customer === undefined ? {} : { customerId: customer }),
+    ...(salesManager === undefined ? {} : { salesManagerId: salesManager }),
+    ...(paymentMethod === undefined ? {} : { paymentMethod }),
+  } satisfies Prisma.InvoiceWhereInput
+}
+
+/** Which lines the filters choose, of an invoice or a credit note: the amount goes by the line's own total. */
+function itemsLike({ product, category, minAmount, maxAmount }: ItemReportQuery) {
+  return {
     ...(product === undefined ? {} : { productId: product }),
     ...(category === undefined ? {} : { product: { categoryId: category } }),
     ...(minAmount === undefined && maxAmount === undefined
       ? {}
       : { lineTotal: { ...(minAmount === undefined ? {} : { gte: minAmount }), ...(maxAmount === undefined ? {} : { lte: maxAmount }) } }),
-  } satisfies Prisma.InvoiceItemWhereInput
-  checkLineCount(await db.invoiceItem.count({ where }))
-  return where
+  }
+}
+
+// The two days' midnights in the company's timezone, worked out by the database like the other date filters.
+async function periodOf({ from, to }: { from: string; to: string }) {
+  const { timezone } = await getSettings()
+  const [period] = await db.$queryRaw<{ start: Date; end: Date }[]>`
+    SELECT (${from}::date::timestamp AT TIME ZONE ${timezone}) AS start,
+           ((${to}::date + 1)::timestamp AT TIME ZONE ${timezone}) AS "end"`
+  if (!period) throw new Error("The period could not be worked out")
+  return period
 }
 
 function zero() {

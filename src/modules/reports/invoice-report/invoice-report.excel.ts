@@ -75,6 +75,24 @@ const lineColumns: Column[] = [
   { header: "Warranty (months)", key: "warrantyMonths", width: 10 },
 ]
 
+const creditNoteColumns: Column[] = [
+  { header: "Credit note No.", key: "number", width: 18 },
+  { header: "Kind", key: "type", width: 15 },
+  { header: "Date", key: "date", width: 20 },
+  { header: "Invoice No.", key: "invoiceNumber", width: 18 },
+  { header: "Customer code", key: "customerCode", width: 14 },
+  { header: "Customer", key: "customerName", width: 32 },
+  { header: "Sales person", key: "salesManager", width: 20 },
+  { header: "Branch", key: "branch", width: 16 },
+  { header: "Reason", key: "reason", width: 30 },
+  { header: "Subtotal", key: "subtotal", width: 15, money: true },
+  { header: "Discount", key: "discountTotal", width: 14, money: true },
+  { header: "VAT", key: "taxTotal", width: 14, money: true },
+  { header: "Total", key: "grandTotal", width: 16, money: true },
+]
+
+const creditNoteTypes = { goodsReturn: "Goods returned", amountOnly: "Amount only" } as const
+
 export async function invoiceReportExcel(query: InvoiceReportQuery) {
   const [invoices, report, { timezone }] = await Promise.all([invoiceReportDetails(query), invoiceReport(query), getSettings()])
   const dateTime = new Intl.DateTimeFormat("en-CA", { timeZone: timezone, dateStyle: "short", timeStyle: "short", hourCycle: "h23" })
@@ -125,6 +143,32 @@ export async function invoiceReportExcel(query: InvoiceReportQuery) {
     grandTotal: report.totals.total.toNumber(),
   })
   totals.font = { bold: true }
+  if (report.creditNotes && report.net) {
+    const totalRow = (number: string, { subtotal, discount, vat, total }: typeof report.net) =>
+      invoiceSheet.addRow({ number, subtotal: subtotal.toNumber(), discountTotal: discount.toNumber(), taxTotal: vat.toNumber(), grandTotal: total.toNumber() })
+    const { totals: credited, rows: creditNotes } = report.creditNotes
+    totalRow(`Less: ${credited.creditNotes} credit notes`, credited).font = { bold: true }
+    totalRow("Net sales", report.net).font = { bold: true }
+
+    const creditNoteSheet = sheet(book, "Credit notes", creditNoteColumns)
+    for (const note of creditNotes) {
+      creditNoteSheet.addRow({
+        number: note.creditNoteNumber,
+        type: creditNoteTypes[note.type],
+        date: at(note.date),
+        invoiceNumber: note.invoiceNumber,
+        customerCode: note.customerCode,
+        customerName: note.customerName,
+        salesManager: note.salesManagerName,
+        branch: note.branchName,
+        reason: note.reason ?? "",
+        subtotal: amount(note.subtotal),
+        discountTotal: amount(note.discountTotal),
+        taxTotal: amount(note.taxTotal),
+        grandTotal: amount(note.grandTotal),
+      })
+    }
+  }
 
   const lineSheet = sheet(book, "Lines", lineColumns)
   for (const invoice of invoices) {
@@ -134,7 +178,7 @@ export async function invoiceReportExcel(query: InvoiceReportQuery) {
         lineNo: line.lineNo,
         sku: line.product.sku,
         description: line.description,
-        quantity: line.quantity,
+        quantity: line.quantity.toNumber(),
         unitPrice: amount(line.unitPrice),
         discountType: discountTypes[line.discountType] ?? line.discountType,
         discountValue: amount(line.discountValue),

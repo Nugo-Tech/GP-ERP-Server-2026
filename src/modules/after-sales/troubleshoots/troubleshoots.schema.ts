@@ -1,7 +1,7 @@
 import { z } from "zod"
 import { money, dateOnly } from "#http/fields.js"
 import { pageQuery, pageResult, documentListLimit, onlySearchesAbove100, searchText } from "#http/pagination.js"
-import { referenceLink } from "#modules/sales/quotations/quotations.schema.js"
+import { quotationStatus, referenceLink } from "#modules/sales/quotations/quotations.schema.js"
 import { serialNumberText } from "#modules/warehouse/serial-items/serial-items.schema.js"
 import { customerProblems, type CustomerFields } from "./troubleshoots.rules.js"
 
@@ -48,13 +48,18 @@ export const troubleshootEvent = z.object({
     "invoiced",
     "issued",
     "invoiceCancelled",
+    "quotationCreated",
+    "quotationPaymentConfirmed",
+    "quotationCreditConfirmed",
+    "quotationConfirmationUndone",
+    "quotationCancelled",
   ]),
   fromStatus: troubleshootStatus.nullable().describe("The status before; null when it was saved"),
   toStatus: troubleshootStatus,
   detail: z
     .string()
     .nullable()
-    .describe("cancelled, invoiceCancelled: the reason; emailSent: who it went to; feeSet: the new fee; the invoice's steps: its number"),
+    .describe("cancelled, invoiceCancelled, quotationCancelled: the reason; emailSent: who it went to; feeSet: the new fee; the invoice's and quotation's steps: its number"),
   creator: person.nullable(),
   createdAt: z.date(),
 })
@@ -148,6 +153,9 @@ export const troubleshoot = troubleshootSummary.extend({
   canceller: person.nullable(),
   faultyUnitReceived: z.boolean().describe("The faulty unit was taken back (set with the warranty invoice)"),
   letterReceived: z.boolean().describe("The customer's signed acceptance letter was received"),
+  quotations: z
+    .array(z.object({ id: z.number().int(), quotationNumber: z.string(), status: quotationStatus, grandTotal: money }))
+    .describe("Its warranty quotations (GET /warranty-quotations/:id), newest first; at most one is open (active, expired or confirmed)"),
   invoices: z
     .array(
       z.object({

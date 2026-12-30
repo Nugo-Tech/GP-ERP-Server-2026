@@ -25,6 +25,13 @@ export class ProductHasStockError extends AppError {
   }
 }
 
+/** "Sold in fractions" can't be taken off while a part of a unit is in stock: it could never leave as whole units. */
+export class ProductHasFractionsError extends AppError {
+  constructor(sku: string) {
+    super(409, "PRODUCT_HAS_FRACTIONS", `${sku} has a part of a unit in stock: adjust its stock to whole units before taking off "Sold in fractions"`)
+  }
+}
+
 /** Only a pending adjustment can be approved, rejected or cancelled: a decided one has already done what it does. */
 export class StockAdjustmentNotPendingError extends AppError {
   constructor(id: number, status: string) {

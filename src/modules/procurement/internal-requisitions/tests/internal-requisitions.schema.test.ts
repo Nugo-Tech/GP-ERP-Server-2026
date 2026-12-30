@@ -13,7 +13,7 @@ describe("createInternalRequisitionBody", () => {
     ["no lines", { supplierId, items: [] }],
     ["a product twice", { supplierId, items: [line("PROD000001"), line("PROD000001", 2)] }],
     ["a quantity of 0", { supplierId, items: [line("PROD000001", 0)] }],
-    ["a fractional quantity", { supplierId, items: [line("PROD000001", 1.5)] }],
+    ["more than 2 decimals", { supplierId, items: [line("PROD000001", 1.505)] }],
   ])("rejects %s", (_, body) => {
     expect(createInternalRequisitionBody.safeParse(body).success).toBe(false)
   })

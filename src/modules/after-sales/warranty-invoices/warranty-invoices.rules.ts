@@ -73,7 +73,10 @@ export function warrantyEnd(line: { warrantyChoice: WarrantyChoice; warrantyMont
 export const OPEN_STATUSES = ["draft", "paymentConfirmed", "creditConfirmed"] as const satisfies readonly InvoiceStatus[]
 export const LIVE_STATUSES = [...OPEN_STATUSES, "finalized"] as const satisfies readonly InvoiceStatus[]
 
-/** Which status each action needs: draft → confirmed (payment or credit) → finalized; undo goes back to draft. */
+/**
+ * Which status each action needs: draft → confirmed (payment or credit) → finalized (canFinalize in
+ * repair-invoices.rules.ts); undo goes back to draft.
+ */
 export const ALLOWED_FROM = {
   edit: ["draft"],
   confirm: ["draft"],
@@ -91,14 +94,6 @@ export function changesFee(fee: Prisma.Decimal | null | undefined, keptFee: Pris
   const sameFee = after === null || keptFee === null ? after === keptFee : after.equals(keptFee)
   if (!sameFee) return true
   return after !== null && addVat !== undefined && addVat !== keptVat
-}
-
-/**
- * Whether it may be finalized from `status`: one with nothing to pay (0.00) straight from its draft, one with a fee
- * once its payment or credit is confirmed (D26, owner 2026-12-09).
- */
-export function canFinalize(status: InvoiceStatus, grandTotal: Prisma.Decimal) {
-  return grandTotal.isZero() ? status === "draft" : status === "paymentConfirmed" || status === "creditConfirmed"
 }
 
 const isoDay = (day: Date) => day.toISOString().slice(0, 10)

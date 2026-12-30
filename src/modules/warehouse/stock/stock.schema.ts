@@ -1,5 +1,5 @@
 import { z } from "zod"
-import { bigintNumber } from "#http/fields.js"
+import { bigintNumber, quantity } from "#http/fields.js"
 import { pageQuery, pageResult } from "#http/pagination.js"
 
 /** What is physically on the shelves of each warehouse holding some of the product, in warehouse id order. */
@@ -7,8 +7,8 @@ export const stockOnHand = z
   .array(
     z.object({
       warehouseId: z.number().int(),
-      onHand: z.number().int(),
-      reserved: z.number().int().describe("Of on hand, what is on stock transfers from here, not yet sent"),
+      onHand: quantity,
+      reserved: quantity.describe("Of on hand, what is on stock transfers from here, not yet sent"),
     }),
   )
   .describe("On hand per warehouse, only the warehouses that hold some; names from GET /api/v1/warehouses")
@@ -16,9 +16,9 @@ export const stockOnHand = z
 /** One product's current stock: the same fields as on the product. */
 export const stockLevel = z.object({
   id: z.string().describe("Product id"),
-  stockAvailable: z.number().int().describe("Can still be sold: on hand in every warehouse − committed − reserved"),
-  stockCommitted: z.number().int().describe("Sold on a finalized invoice, still on a shelf until its delivery note is issued"),
-  stockInTransit: z.number().int().describe("Sent on a stock transfer, not yet received"),
+  stockAvailable: quantity.describe("Can still be sold: on hand in every warehouse − committed − reserved"),
+  stockCommitted: quantity.describe("Sold on a finalized invoice, still on a shelf until its delivery note is issued"),
+  stockInTransit: quantity.describe("Sent on a stock transfer, not yet received"),
   stockOnHand,
   stockVersion: bigintNumber.describe(
     "Goes up with every stock change of any product. Of two values for the same product, the higher stockVersion is newer",
@@ -66,16 +66,14 @@ export const stockMovement = z.object({
   id: z.number().int(),
   kind: stockMovementKind,
   warehouseId: z.number().int().nullable().describe("The warehouse whose figures changed; null when only committed and available changed"),
-  quantity: z.number().int().describe("Signed change of the figure balanceAfter is about"),
-  balanceAfter: z
-    .number()
-    .int()
-    .describe("On hand in the warehouse when it changed, else available stock, else reserved in the warehouse"),
+  quantity: quantity.describe("Signed change of the figure balanceAfter is about"),
+  balanceAfter: quantity.describe("On hand in the warehouse when it changed, else available stock, else reserved in the warehouse"),
   reference: z.string().nullable().describe("The source document's number, or a stock adjustment's"),
   remarks: z.string().nullable(),
   invoiceId: z.number().int().nullable(),
   goodsReceivedNoteId: z.number().int().nullable(),
   stockTransferId: z.number().int().nullable(),
+  creditNoteId: z.number().int().nullable(),
   creator: z.object({ id: z.string(), name: z.string() }).nullable(),
   createdAt: z.date(),
 })

@@ -300,7 +300,7 @@ const unitsInStock = new Map<string, number>()
 for (const c of converted) if (c.status === "inStock") unitsInStock.set(c.productId, (unitsInStock.get(c.productId) ?? 0) + 1)
 const stockReport = products
   .filter((p) => (p.trackingType === "serial" || switchedToSerial.includes(p)) && !p.isDeleted)
-  .map((p) => ({ sku: p.sku, title: p.title, stockAvailable: p.stockAvailable, unitsInStock: unitsInStock.get(p.id) ?? 0 }))
+  .map((p) => ({ sku: p.sku, title: p.title, stockAvailable: p.stockAvailable.toNumber(), unitsInStock: unitsInStock.get(p.id) ?? 0 }))
   .filter((row) => row.stockAvailable !== row.unitsInStock)
   .map((row) => ({
     ...row,

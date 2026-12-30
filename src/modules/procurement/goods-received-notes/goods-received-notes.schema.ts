@@ -1,6 +1,7 @@
 import { z } from "zod"
-import { dateOnly } from "#http/fields.js"
+import { dateOnly, quantity, quantityOrNoneInput } from "#http/fields.js"
 import { documentListLimit, onlySearchesAbove100, pageQuery, pageResult, searchText } from "#http/pagination.js"
+import { approvalList } from "#modules/admin/approvals/approvals.schema.js"
 import { purchaseOrderStatus } from "#modules/procurement/purchase-orders/purchase-orders.schema.js"
 import { unitInput } from "#modules/warehouse/serial-items/serial-items.schema.js"
 import { pickedWarehouseId } from "#modules/warehouse/warehouses/warehouses.schema.js"
@@ -17,10 +18,11 @@ export const orderParams = z.object({ internalRequisitionId: intId })
 export const deliveryNoParams = goodsReceivedNoteIdParams.extend({ deliveryNo: intId })
 
 export const goodsReceivedNoteStatus = z
-  .enum(["draft", "partiallyCompleted", "completed", "completedIncomplete", "cancelled"])
+  .enum(["draft", "pending", "approved", "rejected", "partiallyCompleted", "completed", "completedIncomplete", "cancelled"])
   .describe(
-    "draft: deliveries entered, nothing in stock; partiallyCompleted: marked, what was entered is in stock, still " +
-      "editable; completed / completedIncomplete (with incompleteReason): final; cancelled: a draft that was cancelled",
+    "draft: deliveries entered, nothing in stock; pending: submitted for approval; approved: its goods may go into stock; " +
+      "rejected: an edit makes it a draft again; partiallyCompleted: marked, what was entered is in stock, still " +
+      "editable; completed / completedIncomplete (with incompleteReason): final; cancelled: before anything was in stock",
   )
 
 const party = z.object({ id: z.string(), name: z.string() })
@@ -36,11 +38,11 @@ export const goodsReceivedNoteItem = z.object({
   lineNo: z.number().int(),
   productId: z.string(),
   product,
-  orderedQuantity: z.number().int().describe("The order line's quantity (the PO's, or the international IR's)"),
-  receivedQuantity: z.number().int().describe("Entered so far, over every delivery, in stock or not yet"),
-  stockedQuantity: z.number().int().describe("Of receivedQuantity, what is in stock (deliveries marked partially completed or completed)"),
-  shortQuantity: z.number().int().describe("orderedQuantity − receivedQuantity when less arrived, else 0 (shown as Short −N)"),
-  excessQuantity: z.number().int().describe("receivedQuantity − orderedQuantity when more arrived, else 0 (shown as Excess +N)"),
+  orderedQuantity: quantity.describe("The order line's quantity (the PO's, or the international IR's)"),
+  receivedQuantity: quantity.describe("Entered so far, over every delivery, in stock or not yet"),
+  stockedQuantity: quantity.describe("Of receivedQuantity, what is in stock (deliveries marked partially completed or completed)"),
+  shortQuantity: quantity.describe("orderedQuantity − receivedQuantity when less arrived, else 0 (shown as Short −N)"),
+  excessQuantity: quantity.describe("receivedQuantity − orderedQuantity when more arrived, else 0 (shown as Excess +N)"),
   excessReason: z.string().nullable().describe("Why more than ordered arrived; set whenever excessQuantity > 0"),
   serialsEntered: z.number().int().describe("Serial-tracked: units entered so far (0 for a quantity-tracked line)"),
   serialsMissing: z
@@ -62,7 +64,7 @@ export const goodsReceivedNoteDelivery = z.object({
     z.object({
       productId: z.string(),
       product: z.object({ sku: z.string(), title: z.string() }),
-      quantity: z.number().int(),
+      quantity,
       remarks: z.string().nullable(),
     }),
   ),
@@ -120,6 +122,8 @@ export const goodsReceivedNote = goodsReceivedNoteSummary.extend({
   cancelReason: z.string().nullable(),
   canceller: party.nullable(),
   cancelledAt: z.date().nullable(),
+  approvals: approvalList,
+  needsApproval: z.boolean().describe("A draft that must be submitted and approved before its goods go into stock; false while Admin → Approvals doesn't ask it"),
 })
 
 export const goodsReceivedNotePage = pageResult(goodsReceivedNoteSummary)
@@ -147,8 +151,8 @@ export const orderReceipt = z.object({
       z.object({
         productId: z.string(),
         product,
-        orderedQuantity: z.number().int(),
-        receivedQuantity: z.number().int().describe("Entered so far on the order's GRN"),
+        orderedQuantity: quantity,
+        receivedQuantity: quantity.describe("Entered so far on the order's GRN"),
       }),
     )
     .describe("The PO's lines (local IR; none until it has one) or the IR's (international), in order"),
@@ -164,7 +168,7 @@ export const listGoodsReceivedNotesQuery = pageQuery.extend({
   q: searchText
     .optional()
     .describe("Every word (3+ characters) must match part of the GRN, IR or PO number, the supplier's code or name, or a supplier invoice number"),
-  since: dateOnly.optional().describe("Created on or after this day (UTC), plus every older one still open (draft or partially completed): a list's usual window"),
+  since: dateOnly.optional().describe("Created on or after this day (UTC), plus every older one still open (not completed or cancelled): a list's usual window"),
   status: goodsReceivedNoteStatus.optional(),
   supplierId: supplierId.optional(),
 }).refine(...onlySearchesAbove100)
@@ -172,7 +176,7 @@ export const listGoodsReceivedNotesQuery = pageQuery.extend({
 // What a client sends for a delivery: what came of each product (0 or more; lines with 0 aren't stored).
 export const deliveryItemInput = z.object({
   productId,
-  quantity: z.number().int().min(0).max(1_000_000).describe("Any quantity; more than ordered needs excessReason"),
+  quantity: quantityOrNoneInput.describe("Any quantity; more than ordered needs excessReason"),
   remarks: z.string().trim().min(1).max(500).nullable().default(null),
   excessReason: z
     .string()
@@ -193,7 +197,7 @@ export const deliveryBody = z.object({
     .min(1, "Add what came")
     .max(200)
     .refine((items) => new Set(items.map((item) => item.productId)).size === items.length, "Each product can be on one line only")
-    .refine((items) => items.some((item) => item.quantity > 0), "Receive at least one product"),
+    .refine((items) => items.some((item) => item.quantity.gt(0)), "Receive at least one product"),
 })
 
 export const reasonBody = z.object({ reason: z.string().trim().min(1, "Give a reason").max(500) })
