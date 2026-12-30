@@ -1,21 +1,17 @@
 import { db } from "#core/db.js"
 import { Prisma } from "#generated/prisma/client.js"
 import { getSettings } from "#modules/admin/settings/settings.service.js"
-import { averagePerDay, checkMonth, daysOf, MONTHS, monthsUpTo, percentChange, percentOf } from "./sales-summary.rules.js"
+import { assertMonth, averagePerDay, daysOf, MONTHS, monthsUpTo, percentChange, percentOf } from "./sales-summary.rules.js"
 import type { SalesSummaryQuery } from "./sales-summary.schema.js"
 
 type DayRow = { day: string; count: number; net: Prisma.Decimal; vat: Prisma.Decimal; total: Prisma.Decimal }
 
-export async function salesSummary(query: SalesSummaryQuery) {
-  const { timezone } = await getSettings()
-  const [now] = await db.$queryRaw<{ today: string }[]>`SELECT to_char(now() AT TIME ZONE ${timezone}, 'YYYY-MM-DD') AS today`
-  if (!now) throw new Error("Today could not be worked out")
-  const month = query.month ?? now.today.slice(0, 7)
-  checkMonth(month, now.today.slice(0, 7))
-
-  // One month more than shown, so the oldest shown month has a change too.
-  const months = monthsUpTo(month, MONTHS + 1)
-  const start = Prisma.sql`((${months.at(-1)} || '-01')::date::timestamp AT TIME ZONE ${timezone})`
+/**
+ * What the figures are made of: the sales, cancels and credit notes of each day from `firstMonth` to the end of `month`,
+ * and the net sales of `month` by category and by its 10 best customers.
+ */
+async function readSales(query: SalesSummaryQuery, { firstMonth, month, timezone }: { firstMonth: string; month: string; timezone: string }) {
+  const start = Prisma.sql`((${firstMonth} || '-01')::date::timestamp AT TIME ZONE ${timezone})`
   const monthStart = Prisma.sql`((${month} || '-01')::date::timestamp AT TIME ZONE ${timezone})`
   const end = Prisma.sql`(((${month} || '-01')::date + interval '1 month')::timestamp AT TIME ZONE ${timezone})`
   const filters = Prisma.sql`i."isDeleted" = false AND i.type::text = ANY(${query.types})
@@ -83,6 +79,34 @@ export async function salesSummary(query: SalesSummaryQuery) {
       ORDER BY net DESC, c.name
       LIMIT 10`,
   ])
+  return { salesDays, cancelledDays, creditedDays, categories, customers }
+}
+
+function sumOf(rows: DayRow[]) {
+  return rows.reduce(
+    (sum, row) => ({ count: sum.count + row.count, net: sum.net.plus(row.net), vat: sum.vat.plus(row.vat), total: sum.total.plus(row.total) }),
+    { count: 0, net: zero(), vat: zero(), total: zero() },
+  )
+}
+
+function money(amount: Prisma.Decimal) {
+  return amount.toFixed(2)
+}
+
+function zero() {
+  return new Prisma.Decimal(0)
+}
+
+export async function salesSummary(query: SalesSummaryQuery) {
+  const { timezone } = await getSettings()
+  const [now] = await db.$queryRaw<{ today: string }[]>`SELECT to_char(now() AT TIME ZONE ${timezone}, 'YYYY-MM-DD') AS today`
+  if (!now) throw new Error("Today could not be worked out")
+  const month = query.month ?? now.today.slice(0, 7)
+  assertMonth(month, now.today.slice(0, 7))
+
+  // One month more than shown, so the oldest shown month has a change too.
+  const months = monthsUpTo(month, MONTHS + 1)
+  const { salesDays, cancelledDays, creditedDays, categories, customers } = await readSales(query, { firstMonth: months.at(-1)!, month, timezone })
 
   const monthRows = months.map((each) => {
     const sales = sumOf(salesDays.filter((row) => row.day.startsWith(each)))
@@ -146,19 +170,4 @@ export async function salesSummary(query: SalesSummaryQuery) {
     categories: categories.map((row) => ({ name: row.name, net: money(row.net), percentOfMonth: percentOf(row.net, chosen.net) })),
     customers: customers.map((row) => ({ ...row, net: money(row.net) })),
   }
-}
-
-function sumOf(rows: DayRow[]) {
-  return rows.reduce(
-    (sum, row) => ({ count: sum.count + row.count, net: sum.net.plus(row.net), vat: sum.vat.plus(row.vat), total: sum.total.plus(row.total) }),
-    { count: 0, net: zero(), vat: zero(), total: zero() },
-  )
-}
-
-function money(amount: Prisma.Decimal) {
-  return amount.toFixed(2)
-}
-
-function zero() {
-  return new Prisma.Decimal(0)
 }

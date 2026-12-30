@@ -27,6 +27,9 @@ import type { UnitInput } from "./serial-items.schema.js"
 type Tx = Prisma.TransactionClient
 type Reader = Tx | typeof db
 
+/** Advisory lock namespace (pg_advisory_xact_lock's first key) for serial numbers. */
+const SERIAL_LOCK = 1
+
 /** The unit whose serial, or one of whose accessories' serials, is `code` (any case); null when there is none. */
 export async function findUnitId(tx: Tx, code: string) {
   const key = code.toUpperCase()
@@ -36,13 +39,6 @@ export async function findUnitId(tx: Tx, code: string) {
     SELECT a."serialItemId" FROM "SerialItemAccessory" a WHERE NOT a."isDeleted" AND upper(a."serialNumber") = ${key}
     LIMIT 1`
   return found?.id ?? null
-}
-
-/** Locks units by id, in id order, so two writers never wait on each other in a circle. */
-export async function lockUnitRows(tx: Tx, ids: readonly number[]) {
-  if (ids.length === 0) return
-  const sorted = [...ids].toSorted((a, b) => a - b)
-  await tx.$queryRaw`SELECT id FROM "SerialItem" WHERE id = ANY(${sorted}::int[]) ORDER BY id FOR UPDATE`
 }
 
 /**
@@ -63,16 +59,37 @@ export async function stockWithoutSerial(reader: Reader, productId: string) {
 }
 
 /**
- * Called once `quantity` of a product has been committed or taken out without a unit (a quantity adjustment, an
- * invoice or repair line not fully scanned). Refused (409 SERIALS_NEEDED) when that took more than the stock without a
- * serial number: the rest must go by their serials. The caller has locked the product.
+ * Serials (upper case) already used by a unit or an accessory, or as a pallet number (a scan of it would find the
+ * pallet), with a unit they belong to.
  */
-export async function assertStockWithoutSerialCovers(tx: Tx, productId: string, quantity: Prisma.Decimal) {
-  if (quantity.lte(0)) return
-  const left = await stockWithoutSerial(tx, productId)
-  if (left.gte(0)) return
-  const { sku } = await tx.product.findUniqueOrThrow({ where: { id: productId }, select: { sku: true } })
-  throw new SerialsNeededError(sku, Prisma.Decimal.min(quantity, left.neg()).toNumber())
+export async function usedSerials(reader: Reader, serialNumbers: readonly string[], except?: { serialItemId: number }) {
+  const keys = [...new Set(serialNumbers.map((serial) => serial.toUpperCase()))]
+  const used = new Map<string, { serialItemId: number; sku: string }>()
+  if (keys.length === 0) return used
+  const owners = await reader.$queryRaw<{ key: string; serialItemId: number; sku: string }[]>`
+    SELECT upper(s."serialNumber") AS key, s.id AS "serialItemId", p.sku
+    FROM "SerialItem" s JOIN "Product" p ON p.id = s."productId"
+    WHERE upper(s."serialNumber") = ANY(${keys}::text[]) AND NOT s."isDeleted"
+    UNION ALL
+    SELECT upper(a."serialNumber"), s.id, p.sku
+    FROM "SerialItemAccessory" a JOIN "SerialItem" s ON s.id = a."serialItemId" JOIN "Product" p ON p.id = s."productId"
+    WHERE upper(a."serialNumber") = ANY(${keys}::text[]) AND NOT a."isDeleted"
+    UNION ALL
+    SELECT upper(s."palletNumber"), s.id, p.sku
+    FROM "SerialItem" s JOIN "Product" p ON p.id = s."productId"
+    WHERE upper(s."palletNumber") = ANY(${keys}::text[]) AND NOT s."isDeleted"`
+  for (const { key, serialItemId, sku } of owners) {
+    // A unit's own serials don't count against a correction of that unit.
+    if (serialItemId !== except?.serialItemId) used.set(key, { serialItemId, sku })
+  }
+  return used
+}
+
+/** Locks units by id, in id order, so two writers never wait on each other in a circle. */
+export async function lockUnitRows(tx: Tx, ids: readonly number[]) {
+  if (ids.length === 0) return
+  const sorted = [...ids].toSorted((a, b) => a - b)
+  await tx.$queryRaw`SELECT id FROM "SerialItem" WHERE id = ANY(${sorted}::int[]) ORDER BY id FOR UPDATE`
 }
 
 /**
@@ -80,16 +97,19 @@ export async function assertStockWithoutSerialCovers(tx: Tx, productId: string, 
  * at a sale or repair): each becomes a unit in stock, last seen in `warehouseId`, with its accessories and a movement.
  * Refused when the product has fewer units without a serial than this (409 NO_STOCK_WITHOUT_SERIAL), or a serial is
  * already used or repeated (409 SERIAL_NUMBERS_TAKEN). Moves no stock.
+ * `heldWithoutUnit`: what the caller's own repair holds (committed) of the product with no unit scanned yet, which the
+ * new units are for. stockWithoutSerial leaves it out for everyone else; the caller holds the new units at once, so it
+ * can't be used twice.
  */
 export async function registerUnits(
   tx: Tx,
   productId: string,
   units: readonly UnitInput[],
-  origin: { warehouseId: number; goodsReceivedNoteDeliveryId?: number | null; remarks: string },
+  origin: { warehouseId: number; goodsReceivedNoteDeliveryId?: number | null; remarks: string; heldWithoutUnit?: Prisma.Decimal },
   actor: Actor,
 ) {
   await tx.$executeRaw`SELECT 1 FROM "Product" WHERE id = ${productId} FOR UPDATE`
-  const withoutSerial = await stockWithoutSerial(tx, productId)
+  const withoutSerial = (await stockWithoutSerial(tx, productId)).add(origin.heldWithoutUnit ?? NO_QUANTITY)
   if (withoutSerial.lt(units.length)) {
     const { sku } = await tx.product.findUniqueOrThrow({ where: { id: productId }, select: { sku: true } })
     throw new NoStockWithoutSerialError(sku, Math.max(withoutSerial.toNumber(), 0))
@@ -212,6 +232,19 @@ export async function removeUnits(tx: Tx, productId: string, serialItemIds: read
 }
 
 /**
+ * Called once `quantity` of a product has been committed or taken out without a unit (a quantity adjustment, an
+ * invoice or repair line not fully scanned). Refused (409 SERIALS_NEEDED) when that took more than the stock without a
+ * serial number: the rest must go by their serials. The caller has locked the product.
+ */
+export async function assertStockWithoutSerialCovers(tx: Tx, productId: string, quantity: Prisma.Decimal) {
+  if (quantity.lte(0)) return
+  const left = await stockWithoutSerial(tx, productId)
+  if (left.gte(0)) return
+  const { sku } = await tx.product.findUniqueOrThrow({ where: { id: productId }, select: { sku: true } })
+  throw new SerialsNeededError(sku, Prisma.Decimal.min(quantity, left.neg()).toNumber())
+}
+
+/**
  * Checks units are this product's, in stock, and not kept for a draft invoice (docs/plans/serial-numbers.md §3.5) or
  * a repair (docs/plans/after-sales.md D21). The caller has locked them.
  */
@@ -221,7 +254,7 @@ async function assertUnitsFree(tx: Tx, productId: string, ids: readonly number[]
     select: { id: true, serialNumber: true, productId: true, status: true },
   })
   const unavailable = ids.filter((id) => {
-    const unit = units.find((row) => row.id === id)
+    const unit = units.find((candidate) => candidate.id === id)
     return !unit || unit.productId !== productId || unit.status !== "inStock"
   })
   if (unavailable.length > 0) {
@@ -245,38 +278,7 @@ async function assertUnitsFree(tx: Tx, productId: string, ids: readonly number[]
   }
 }
 
-// ─── Serial numbers are unique across units and accessories, ignoring case, and aren't a pallet number ───
-
-/**
- * Serials (upper case) already used by a unit or an accessory, or as a pallet number (a scan of it would find the
- * pallet), with a unit they belong to.
- */
-export async function usedSerials(reader: Reader, serialNumbers: readonly string[], except?: { serialItemId: number }) {
-  const keys = [...new Set(serialNumbers.map((serial) => serial.toUpperCase()))]
-  const used = new Map<string, { serialItemId: number; sku: string }>()
-  if (keys.length === 0) return used
-  const rows = await reader.$queryRaw<{ key: string; serialItemId: number; sku: string }[]>`
-    SELECT upper(s."serialNumber") AS key, s.id AS "serialItemId", p.sku
-    FROM "SerialItem" s JOIN "Product" p ON p.id = s."productId"
-    WHERE upper(s."serialNumber") = ANY(${keys}::text[]) AND NOT s."isDeleted"
-    UNION ALL
-    SELECT upper(a."serialNumber"), s.id, p.sku
-    FROM "SerialItemAccessory" a JOIN "SerialItem" s ON s.id = a."serialItemId" JOIN "Product" p ON p.id = s."productId"
-    WHERE upper(a."serialNumber") = ANY(${keys}::text[]) AND NOT a."isDeleted"
-    UNION ALL
-    SELECT upper(s."palletNumber"), s.id, p.sku
-    FROM "SerialItem" s JOIN "Product" p ON p.id = s."productId"
-    WHERE upper(s."palletNumber") = ANY(${keys}::text[]) AND NOT s."isDeleted"`
-  for (const row of rows) {
-    // A unit's own serials don't count against a correction of that unit.
-    if (row.serialItemId !== except?.serialItemId) used.set(row.key, { serialItemId: row.serialItemId, sku: row.sku })
-  }
-  return used
-}
-
-/** Advisory lock namespace (pg_advisory_xact_lock's first key) for serial numbers. */
-const SERIAL_LOCK = 1
-
+/** Serial numbers are unique across units and accessories, ignoring case, and aren't a pallet number. */
 export async function assertSerialsFree(tx: Tx, serialNumbers: readonly string[], except?: { serialItemId: number }) {
   // No index spans units and accessory serials, so the check below and the insert after it are made safe by a lock per
   // serial (upper case, in sorted order so two writers can't deadlock) held until the transaction ends: a concurrent

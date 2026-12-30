@@ -3,9 +3,9 @@ import { db } from "#core/db.js"
 import { BadRequestError, NotFoundError } from "#http/errors.js"
 import { type SyncQuery, paginate, selectOf, syncWindow } from "#http/pagination.js"
 import { NO_QUANTITY } from "#money/quantities.js"
-import type { Actor } from "#security/auth.plugin.js"
 import { stockLevelsOnHand, withStockOnHand } from "#modules/warehouse/stock/stock.service.js"
-import { ProductHasFractionsError, ProductHasStockError } from "./products.errors.js"
+import type { Actor } from "#security/auth.plugin.js"
+import { ProductCategoryDeletedError, ProductHasFractionsError, ProductHasStockError } from "./products.errors.js"
 import { assertFractionsAllowed } from "./products.rules.js"
 import type { CreateProductBody, ListProductsQuery, UpdateProductBody } from "./products.schema.js"
 import { productRow } from "./products.schema.js"
@@ -18,10 +18,10 @@ import { productRow } from "./products.schema.js"
 // Every product returned carries its on hand per warehouse (`stockOnHand`), read through the stockLevels relation.
 
 /** For a full product: `include` it, then pass the product through withStockOnHand. */
-const withStockLevels = { stockLevels: stockLevelsOnHand } satisfies Prisma.ProductInclude
+const productInclude = { stockLevels: stockLevelsOnHand } satisfies Prisma.ProductInclude
 
 /** A row of the list every client keeps (productRow). */
-const rowSelect = { ...selectOf(productRow.omit({ stockOnHand: true })), stockLevels: stockLevelsOnHand } satisfies Prisma.ProductSelect
+const productRowSelect = { ...selectOf(productRow.omit({ stockOnHand: true })), stockLevels: stockLevelsOnHand } satisfies Prisma.ProductSelect
 
 export function listProducts({ sku, categoryId, includeDeleted, ...page }: ListProductsQuery) {
   const where: Prisma.ProductWhereInput = {
@@ -31,7 +31,7 @@ export function listProducts({ sku, categoryId, includeDeleted, ...page }: ListP
   }
   return paginate(
     page,
-    async (args) => (await db.product.findMany({ where, include: withStockLevels, orderBy: { createdAt: "desc" }, ...args })).map(withStockOnHand),
+    async (args) => (await db.product.findMany({ where, include: productInclude, orderBy: { createdAt: "desc" }, ...args })).map(withStockOnHand),
     () => db.product.count({ where }),
   )
 }
@@ -39,7 +39,7 @@ export function listProducts({ sku, categoryId, includeDeleted, ...page }: ListP
 /** The list every client keeps: every live row, or the rows changed since its last sync (pagination.ts → Sync). */
 export async function syncProducts(query: SyncQuery) {
   const { where, syncedAt } = await syncWindow(query)
-  const rows = await db.product.findMany({ where, select: rowSelect, orderBy: { createdAt: "desc" } })
+  const rows = await db.product.findMany({ where, select: productRowSelect, orderBy: { createdAt: "desc" } })
   return { rows: rows.map(withStockOnHand), syncedAt }
 }
 
@@ -48,46 +48,66 @@ export async function syncProducts(query: SyncQuery) {
  * keeping the list can take them out.
  */
 export async function listProductsByIds(ids: string[]) {
-  const rows = await db.product.findMany({ where: { id: { in: ids } }, select: rowSelect, orderBy: { id: "asc" } })
+  const rows = await db.product.findMany({ where: { id: { in: ids } }, select: productRowSelect, orderBy: { id: "asc" } })
   return rows.map(withStockOnHand)
 }
 
 export async function getProduct(id: string) {
-  const product = await db.product.findUnique({ where: { id }, include: withStockLevels })
+  const product = await db.product.findUnique({ where: { id }, include: productInclude })
   if (!product) throw new NotFoundError("Product", id)
   return withStockOnHand(product)
 }
 
-export async function createProduct(data: CreateProductBody, actor: Actor) {
-  assertFractionsAllowed(data)
-  await assertActiveCategory(data.categoryId)
+export async function createProduct(body: CreateProductBody, actor: Actor) {
+  assertFractionsAllowed(body)
+  await assertActiveCategory(body.categoryId)
   return db.$transaction(async (tx) => {
-    const product = await tx.product.create({ data: { ...data, createdBy: actor.id }, include: withStockLevels })
+    const product = await tx.product.create({ data: { ...body, createdBy: actor.id }, include: productInclude })
     await recordMovements(tx, null, product, actor, "Opening values")
     return withStockOnHand(product)
   })
 }
 
 // Duplicate sku → P2002 → 409 (platform/http/error-handler.plugin.ts).
-export async function updateProduct(id: string, data: UpdateProductBody, actor: Actor) {
-  if (data.categoryId) await assertActiveCategory(data.categoryId)
+export async function updateProduct(id: string, body: UpdateProductBody, actor: Actor) {
+  if (body.categoryId) await assertActiveCategory(body.categoryId)
   return db.$transaction(async (tx) => {
     // Locks the row, so two edits at once can't both record the same "previous" value.
     await tx.$executeRaw`SELECT 1 FROM "Product" WHERE id = ${id} FOR UPDATE`
     const before = await tx.product.findUnique({ where: { id } })
     if (!before) throw new NotFoundError("Product", id)
-    if (data.isDeleted === true && !before.isDeleted) await assertNoStock(tx, before)
-    const soldInFractions = data.soldInFractions ?? before.soldInFractions
-    assertFractionsAllowed({ trackingType: data.trackingType ?? before.trackingType, soldInFractions })
+    if (body.isDeleted === true && !before.isDeleted) await assertNoStock(tx, before)
+    if (body.isDeleted === false && before.isDeleted && !body.categoryId) await assertOwnCategoryActive(tx, before)
+    const soldInFractions = body.soldInFractions ?? before.soldInFractions
+    assertFractionsAllowed({ trackingType: body.trackingType ?? before.trackingType, soldInFractions })
     if (before.soldInFractions && !soldInFractions) await assertWholeStock(tx, before)
     const product = await tx.product.update({
       where: { id },
-      data: { ...data, modifiedBy: actor.id, modifiedAt: new Date() },
-      include: withStockLevels,
+      data: { ...body, modifiedBy: actor.id, modifiedAt: new Date() },
+      include: productInclude,
     })
     await recordMovements(tx, before, product, actor, "Edited on the product form")
     return withStockOnHand(product)
   })
+}
+
+/** A soft delete, so the product's history stays. `PATCH { isDeleted: false }` restores it. */
+export async function deleteProduct(id: string, actor: Actor) {
+  await updateProduct(id, { isDeleted: true }, actor)
+}
+
+/**
+ * Writes a movement for each of price and cost that differs between `before` (null = new product) and `after`.
+ * `actor.id` null = the system (e.g. a product created by the Contentful sync).
+ */
+export async function recordMovements(tx: Prisma.TransactionClient, before: Product | null, after: Product, actor: { id: string | null }, remarks: string) {
+  const audit = { productId: after.id, remarks, createdBy: actor.id }
+  if (!before || !after.price.equals(before.price)) {
+    await tx.priceMovement.create({ data: { ...audit, previousPrice: before?.price ?? null, price: after.price } })
+  }
+  if (!before || !after.cost.equals(before.cost)) {
+    await tx.costMovement.create({ data: { ...audit, previousCost: before?.cost ?? null, cost: after.cost } })
+  }
 }
 
 /**
@@ -107,23 +127,10 @@ async function assertWholeStock(tx: Prisma.TransactionClient, product: Product) 
   if (figures.some((figure) => !figure.isInteger())) throw new ProductHasFractionsError(product.sku)
 }
 
-/** Products are never deleted: they're deactivated, so their history stays. `PATCH { isDeleted: false }` restores one. */
-export async function deleteProduct(id: string, actor: Actor) {
-  await updateProduct(id, { isDeleted: true }, actor)
-}
-
-/**
- * Writes a movement for each of price and cost that differs between `before` (null = new product) and `after`.
- * `actor.id` null = the system (e.g. a product created by the Contentful sync).
- */
-export async function recordMovements(tx: Prisma.TransactionClient, before: Product | null, after: Product, actor: { id: string | null }, remarks: string) {
-  const audit = { productId: after.id, remarks, createdBy: actor.id }
-  if (!before || !after.price.equals(before.price)) {
-    await tx.priceMovement.create({ data: { ...audit, previousPrice: before?.price ?? null, price: after.price } })
-  }
-  if (!before || !after.cost.equals(before.cost)) {
-    await tx.costMovement.create({ data: { ...audit, previousCost: before?.cost ?? null, cost: after.cost } })
-  }
+/** Refuses restoring a product whose own category is deleted. */
+export async function assertOwnCategoryActive(tx: Prisma.TransactionClient, product: Product) {
+  const category = await tx.category.findUniqueOrThrow({ where: { id: product.categoryId }, select: { name: true, isDeleted: true } })
+  if (category.isDeleted) throw new ProductCategoryDeletedError(product.sku, category.name)
 }
 
 async function assertActiveCategory(id: string) {

@@ -3,13 +3,13 @@ import { quantity } from "#http/fields.js"
 import { pageQuery, pageResult } from "#http/pagination.js"
 import { accessoryId } from "#modules/master-data/accessories/accessories.schema.js"
 
+const intId = z.coerce.number().int().positive().max(2147483647)
+
 // Serial numbers are stored exactly as the product carries them (digits, letters in either case, "-"), trimmed, and
 // are unique across all units ignoring case (docs/plans/serial-numbers.md).
 export const serialNumberText = z.string().trim().min(1).max(100)
 
 export const serialItemStatus = z.enum(["inStock", "sold", "usedForRepair", "removed", "inTransit", "replaced"])
-
-export const serialItemIdParams = z.object({ id: z.coerce.number().int().positive() })
 
 /** A new unit, as scanned: its serial, optional pallet, and the serials of the accessories that came with it. */
 export const unitInput = z.object({
@@ -17,6 +17,27 @@ export const unitInput = z.object({
   palletNumber: serialNumberText.nullable().default(null),
   accessories: z.array(z.object({ accessoryId, serialNumber: serialNumberText })).max(20).default([]),
 })
+
+export const serialItemIdParams = z.object({ id: intId })
+
+export const listSerialItemsQuery = pageQuery.extend({
+  search: z.string().trim().min(1).optional().describe("Part of a serial, an accessory serial or a pallet number"),
+  productId: z.string().optional(),
+  status: serialItemStatus.optional(),
+  warehouseId: intId.optional().describe("Only the units in this warehouse"),
+})
+
+export const stockCheckQuery = z.object({ productId: z.string().optional().describe("One product's figures, whatever its tracking") })
+
+export const checkSerialNumbersBody = z.object({ serialNumbers: z.array(serialNumberText).min(1).max(500) })
+
+export const updateSerialItemBody = z
+  .object({
+    serialNumber: serialNumberText,
+    palletNumber: serialNumberText.nullable(),
+    accessories: unitInput.shape.accessories.unwrap().describe("The whole list; replaces the saved one"),
+  })
+  .partial()
 
 const person = z.object({ id: z.string(), name: z.string() })
 
@@ -66,15 +87,6 @@ export const serialItem = serialItemSummary.extend({
   modifiedAt: z.date().nullable(),
 })
 
-export const listSerialItemsQuery = pageQuery.extend({
-  search: z.string().trim().min(1).optional().describe("Part of a serial, an accessory serial or a pallet number"),
-  productId: z.string().optional(),
-  status: serialItemStatus.optional(),
-  warehouseId: z.coerce.number().int().positive().optional().describe("Only the units in this warehouse"),
-})
-
-export const checkSerialNumbersBody = z.object({ serialNumbers: z.array(serialNumberText).min(1).max(500) })
-
 export const serialNumberCheck = z.array(
   z.object({
     serialNumber: z.string(),
@@ -82,14 +94,6 @@ export const serialNumberCheck = z.array(
     existing: z.object({ serialItemId: z.number().int(), sku: z.string() }).nullable(),
   }),
 )
-
-export const updateSerialItemBody = z
-  .object({
-    serialNumber: serialNumberText,
-    palletNumber: serialNumberText.nullable(),
-    accessories: unitInput.shape.accessories.unwrap().describe("The whole list; replaces the saved one"),
-  })
-  .partial()
 
 export const stockCheck = z.array(
   z.object({
@@ -103,8 +107,6 @@ export const stockCheck = z.array(
       .describe("stock − committed − unitsInStock: what can still go without a serial number (below 0 = data from before the rule)"),
   }),
 )
-
-export const stockCheckQuery = z.object({ productId: z.string().optional().describe("One product's figures, whatever its tracking") })
 
 export type UnitInput = z.infer<typeof unitInput>
 export type ListSerialItemsQuery = z.infer<typeof listSerialItemsQuery>

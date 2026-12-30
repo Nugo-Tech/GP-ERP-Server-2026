@@ -23,7 +23,7 @@ import { returnGoods } from "./credit-notes.service.return.js"
 
 type Tx = Prisma.TransactionClient
 
-const SCREEN = "CREDIT_NOTES"
+const APPROVAL_SCREEN = "CREDIT_NOTES"
 
 const person = { select: { id: true, name: true } } as const
 
@@ -69,132 +69,7 @@ const detailInclude = {
   canceller: person,
 } satisfies Prisma.CreditNoteInclude
 
-export function listCreditNotes({ q, since, status, type, customerId, invoiceId, ...page }: ListCreditNotesQuery) {
-  const where: Prisma.CreditNoteWhereInput = {
-    AND: [
-      // Every word must match one of these.
-      ...searchWords(q).map((word) => {
-        const contains = { contains: word, mode: "insensitive" as const }
-        return {
-          OR: [
-            { creditNoteNumber: contains },
-            { invoice: { invoiceNumber: contains } },
-            { customer: { code: contains } },
-            { customer: { name: contains } },
-          ],
-        }
-      }),
-      // A pending one still needs someone, so it stays in a list however old it is.
-      since ? { OR: [{ createdAt: { gte: since } }, { status: "pending" }] } : {},
-    ],
-    ...(status && { status }),
-    ...(type && { type }),
-    ...(customerId && { customerId }),
-    ...(invoiceId && { invoiceId }),
-    isDeleted: false,
-  }
-  return paginate(
-    page,
-    (args) => db.creditNote.findMany({ where, include: summaryInclude, orderBy: { id: "desc" }, ...args }),
-    () => db.creditNote.count({ where }),
-  )
-}
-
-/** List rows of just these credit notes, e.g. the ones a live `creditNote` event named. */
-export function listCreditNotesByIds(ids: number[]) {
-  return db.creditNote.findMany({ where: { id: { in: ids }, isDeleted: false }, include: summaryInclude, orderBy: { id: "desc" } })
-}
-
-export async function getCreditNote(id: number) {
-  const [note, approvals] = await Promise.all([db.creditNote.findUnique({ where: { id }, include: detailInclude }), listApprovals(SCREEN, id)])
-  if (!note || note.isDeleted) throw new NotFoundError("Credit note", String(id))
-  return { ...note, approvals }
-}
-
-export async function createCreditNote({ invoiceId, ...body }: CreateCreditNoteBody, actor: Actor, requestKey?: string) {
-  const id = await db.$transaction(async (tx) => {
-    const made = await documentMadeWith(tx, "CreditNote", requestKey)
-    if (made) return made
-    const { customerId, lines, header } = await buildNote(tx, invoiceId, body)
-    const note = await tx.creditNote.create({
-      data: {
-        ...header,
-        creditNoteNumber: await nextDocumentNumber(tx, "CN", actor.branchId),
-        status: "pending",
-        invoiceId,
-        customerId,
-        requestKey,
-        branchId: actor.branchId,
-        createdBy: actor.id,
-      },
-      select: { id: true },
-    })
-    await saveLines(tx, note.id, lines, actor)
-    if ((await savedStatus(SCREEN, tx)) === "approved") {
-      await approveOnSave(tx, SCREEN, note.id, actor)
-      await approve(tx, note.id, actor)
-    }
-    return note.id
-  })
-  return getCreditNote(id)
-}
-
-/** Pending and rejected only. Replaces every line; saving a rejected note submits it again. */
-export async function updateCreditNote(id: number, body: UpdateCreditNoteBody, actor: Actor) {
-  await db.$transaction(async (tx) => {
-    const before = await lockCreditNote(tx, id)
-    if (!editableCreditNoteStatuses.includes(before.status)) throw new CreditNoteNotEditableError(before.creditNoteNumber, before.status)
-    const { lines, header } = await buildNote(tx, before.invoiceId, body, id)
-
-    const modified = { modifiedBy: actor.id, modifiedAt: new Date() }
-    await tx.creditNoteSerialItem.updateMany({ where: { creditNoteItem: { creditNoteId: id }, isDeleted: false }, data: { isDeleted: true, ...modified } })
-    await tx.creditNoteItem.updateMany({ where: { creditNoteId: id, isDeleted: false }, data: { isDeleted: true, ...modified } })
-    await saveLines(tx, id, lines, actor)
-    await tx.creditNote.update({ where: { id }, data: { ...header, status: "pending", ...modified } })
-    if ((await savedStatus(SCREEN, tx)) === "approved") {
-      await approveOnSave(tx, SCREEN, id, actor)
-      await approve(tx, id, actor)
-    }
-  })
-  return getCreditNote(id)
-}
-
-export async function approveCreditNote(id: number, actor: Actor) {
-  await db.$transaction(async (tx) => {
-    const note = await lockCreditNote(tx, id)
-    if (note.status !== "pending") throw new CreditNoteNotPendingError(note.creditNoteNumber, note.status)
-    await recordApproval(tx, { screen: SCREEN, documentId: id, decision: "approved" }, actor)
-    await approve(tx, id, actor)
-  })
-  return getCreditNote(id)
-}
-
-/** What it held of the invoice is free for another note again; it can be corrected and submitted again. */
-export async function rejectCreditNote(id: number, reason: string, actor: Actor) {
-  await db.$transaction(async (tx) => {
-    const note = await lockCreditNote(tx, id)
-    if (note.status !== "pending") throw new CreditNoteNotPendingError(note.creditNoteNumber, note.status)
-    await tx.creditNote.update({ where: { id }, data: { status: "rejected", modifiedBy: actor.id, modifiedAt: new Date() } })
-    await recordApproval(tx, { screen: SCREEN, documentId: id, decision: "rejected", reason }, actor)
-  })
-  return getCreditNote(id)
-}
-
-/** Only while nothing has moved: pending or rejected. */
-export async function cancelCreditNote(id: number, reason: string, actor: Actor) {
-  await db.$transaction(async (tx) => {
-    const note = await lockCreditNote(tx, id)
-    if (!editableCreditNoteStatuses.includes(note.status)) throw new CreditNoteNotCancellableError(note.creditNoteNumber, note.status)
-    const now = new Date()
-    await tx.creditNote.update({
-      where: { id },
-      data: { status: "cancelled", cancelReason: reason, cancelledBy: actor.id, cancelledAt: now, modifiedBy: actor.id, modifiedAt: now },
-    })
-  })
-  return getCreditNote(id)
-}
-
-// ─── Helpers ───
+type NewLine = ReturnType<typeof creditLines>["lines"][number] & { units: { serialItemId: number; invoiceSerialItemId: number | null }[] }
 
 /** Locks the note's invoice, then the note, and returns the note. 404 when it doesn't exist. */
 async function lockCreditNote(tx: Tx, id: number) {
@@ -204,8 +79,6 @@ async function lockCreditNote(tx: Tx, id: number) {
   await tx.$executeRaw`SELECT 1 FROM "CreditNote" WHERE id = ${id} FOR UPDATE`
   return tx.creditNote.findUniqueOrThrow({ where: { id }, select: { creditNoteNumber: true, status: true, invoiceId: true } })
 }
-
-type NewLine = ReturnType<typeof creditLines>["lines"][number] & { units: { serialItemId: number; invoiceSerialItemId: number | null }[] }
 
 /** Locks the invoice and works out the note's lines and amounts from what it still has to credit, the note itself left out. */
 async function buildNote(tx: Tx, invoiceId: number, body: UpdateCreditNoteBody, noteId?: number) {
@@ -247,7 +120,7 @@ async function saveLines(tx: Tx, creditNoteId: number, lines: readonly NewLine[]
 }
 
 /** The last step of a pending note whose invoice is locked: its goods come back and it counts from now on. */
-async function approve(tx: Tx, id: number, actor: Actor) {
+async function applyApproval(tx: Tx, id: number, actor: Actor) {
   const now = new Date()
   const note = await tx.creditNote.update({
     where: { id },
@@ -255,4 +128,130 @@ async function approve(tx: Tx, id: number, actor: Actor) {
     select: { id: true, creditNoteNumber: true, type: true, invoiceId: true, warehouseId: true },
   })
   if (note.type === "goodsReturn") await returnGoods(tx, note, actor)
+}
+
+/** Approves a note just saved when Admin → Approvals doesn't ask for approval of credit notes. */
+async function approveUnlessRequired(tx: Tx, id: number, actor: Actor) {
+  if ((await savedStatus(APPROVAL_SCREEN, tx)) !== "approved") return
+  await approveOnSave(tx, APPROVAL_SCREEN, id, actor)
+  await applyApproval(tx, id, actor)
+}
+
+export function listCreditNotes({ q, since, status, type, customerId, invoiceId, ...page }: ListCreditNotesQuery) {
+  const where: Prisma.CreditNoteWhereInput = {
+    AND: [
+      // Every word must match one of these.
+      ...searchWords(q).map((word) => {
+        const contains = { contains: word, mode: "insensitive" as const }
+        return {
+          OR: [
+            { creditNoteNumber: contains },
+            { invoice: { invoiceNumber: contains } },
+            { customer: { code: contains } },
+            { customer: { name: contains } },
+          ],
+        }
+      }),
+      // A pending one still needs someone, so it stays in a list however old it is.
+      since ? { OR: [{ createdAt: { gte: since } }, { status: "pending" }] } : {},
+    ],
+    ...(status && { status }),
+    ...(type && { type }),
+    ...(customerId && { customerId }),
+    ...(invoiceId && { invoiceId }),
+    isDeleted: false,
+  }
+  return paginate(
+    page,
+    (args) => db.creditNote.findMany({ where, include: summaryInclude, orderBy: { id: "desc" }, ...args }),
+    () => db.creditNote.count({ where }),
+  )
+}
+
+/** List rows of just these credit notes, e.g. the ones a live `creditNote` event named. */
+export function listCreditNotesByIds(ids: number[]) {
+  return db.creditNote.findMany({ where: { id: { in: ids }, isDeleted: false }, include: summaryInclude, orderBy: { id: "desc" } })
+}
+
+export async function getCreditNote(id: number) {
+  const [note, approvals] = await Promise.all([db.creditNote.findUnique({ where: { id }, include: detailInclude }), listApprovals(APPROVAL_SCREEN, id)])
+  if (!note || note.isDeleted) throw new NotFoundError("Credit note", String(id))
+  return { ...note, approvals }
+}
+
+export async function createCreditNote({ invoiceId, ...body }: CreateCreditNoteBody, actor: Actor, requestKey?: string) {
+  const id = await db.$transaction(async (tx) => {
+    const existingNoteId = await documentMadeWith(tx, "CreditNote", requestKey)
+    if (existingNoteId) return existingNoteId
+    const { customerId, lines, header } = await buildNote(tx, invoiceId, body)
+    const note = await tx.creditNote.create({
+      data: {
+        ...header,
+        creditNoteNumber: await nextDocumentNumber(tx, "CN", actor.branchId),
+        status: "pending",
+        invoiceId,
+        customerId,
+        requestKey,
+        branchId: actor.branchId,
+        createdBy: actor.id,
+      },
+      select: { id: true },
+    })
+    await saveLines(tx, note.id, lines, actor)
+    await approveUnlessRequired(tx, note.id, actor)
+    return note.id
+  })
+  return getCreditNote(id)
+}
+
+/** Pending and rejected only. Replaces every line; saving a rejected note submits it again. */
+export async function updateCreditNote(id: number, body: UpdateCreditNoteBody, actor: Actor) {
+  await db.$transaction(async (tx) => {
+    const note = await lockCreditNote(tx, id)
+    if (!editableCreditNoteStatuses.includes(note.status)) throw new CreditNoteNotEditableError(note.creditNoteNumber, note.status)
+    const { lines, header } = await buildNote(tx, note.invoiceId, body, id)
+
+    const modified = { modifiedBy: actor.id, modifiedAt: new Date() }
+    await tx.creditNoteSerialItem.updateMany({ where: { creditNoteItem: { creditNoteId: id }, isDeleted: false }, data: { isDeleted: true, ...modified } })
+    await tx.creditNoteItem.updateMany({ where: { creditNoteId: id, isDeleted: false }, data: { isDeleted: true, ...modified } })
+    await saveLines(tx, id, lines, actor)
+    await tx.creditNote.update({ where: { id }, data: { ...header, status: "pending", ...modified } })
+    await approveUnlessRequired(tx, id, actor)
+  })
+  return getCreditNote(id)
+}
+
+export async function approveCreditNote(id: number, actor: Actor) {
+  await db.$transaction(async (tx) => {
+    const note = await lockCreditNote(tx, id)
+    if (note.status !== "pending") throw new CreditNoteNotPendingError(note.creditNoteNumber, note.status)
+    await recordApproval(tx, { screen: APPROVAL_SCREEN, documentId: id, decision: "approved" }, actor)
+    await applyApproval(tx, id, actor)
+  })
+  return getCreditNote(id)
+}
+
+/** What it held of the invoice is free for another note again; it can be corrected and submitted again. */
+export async function rejectCreditNote(id: number, reason: string, actor: Actor) {
+  await db.$transaction(async (tx) => {
+    const note = await lockCreditNote(tx, id)
+    if (note.status !== "pending") throw new CreditNoteNotPendingError(note.creditNoteNumber, note.status)
+    await tx.creditNote.update({ where: { id }, data: { status: "rejected", modifiedBy: actor.id, modifiedAt: new Date() } })
+    await recordApproval(tx, { screen: APPROVAL_SCREEN, documentId: id, decision: "rejected", reason }, actor)
+  })
+  return getCreditNote(id)
+}
+
+/** Only while nothing has moved: pending or rejected. */
+export async function cancelCreditNote(id: number, reason: string, actor: Actor) {
+  await db.$transaction(async (tx) => {
+    const note = await lockCreditNote(tx, id)
+    if (!editableCreditNoteStatuses.includes(note.status)) throw new CreditNoteNotCancellableError(note.creditNoteNumber, note.status)
+    const now = new Date()
+    await tx.creditNote.update({
+      where: { id },
+      data: { status: "cancelled", cancelReason: reason, cancelledBy: actor.id, cancelledAt: now, modifiedBy: actor.id, modifiedAt: now },
+    })
+  })
+  return getCreditNote(id)
 }

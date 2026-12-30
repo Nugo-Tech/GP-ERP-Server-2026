@@ -3,12 +3,9 @@ import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod"
 import { env } from "#config/env.js"
 import { UnauthorizedError } from "#http/errors.js"
 import { actorOf } from "#security/auth.plugin.js"
-import { findChanges } from "./product-sync.service.check.js"
 import { contentfulConfigured } from "./product-sync.contentful.js"
 import { ContentfulOffError, WebhookOffError } from "./product-sync.errors.js"
-import { listChanges, syncSummary } from "./product-sync.service.list.js"
 import { checkContentfulSoon } from "./product-sync.scheduler.js"
-import { syncAllChanges, syncChange } from "./product-sync.service.sync.js"
 import {
   changeIdParams,
   checkNowBody,
@@ -21,6 +18,9 @@ import {
   webhookHeaders,
   webhookResult,
 } from "./product-sync.schema.js"
+import { findChanges } from "./product-sync.service.check.js"
+import { listChanges, syncSummary } from "./product-sync.service.list.js"
+import { syncAllChanges, syncChange } from "./product-sync.service.sync.js"
 
 /** Compares digests, so the time taken says nothing about how much of the secret matched. */
 const sameSecret = (given: string, expected: string) =>
@@ -46,8 +46,20 @@ const routes: FastifyPluginAsyncZod = async (app) => {
 
   app.get(
     "/summary",
-    { schema: { response: { 200: syncSummaryResult } }, config: { permission: "PRODUCT_SYNC.VIEW", cache: ["ProductSync"] } },
+    {
+      schema: { response: { 200: syncSummaryResult } },
+      config: { permission: "PRODUCT_SYNC.VIEW", cache: ["ProductSync"] },
+    },
     () => syncSummary(),
+  )
+
+  app.get(
+    "/changes",
+    {
+      schema: { querystring: listChangesQuery, response: { 200: syncChangePage } },
+      config: { permission: "PRODUCT_SYNC.VIEW", cache: ["ProductSync"] },
+    },
+    (req) => listChanges(req.query),
   )
 
   app.post(
@@ -61,15 +73,6 @@ const routes: FastifyPluginAsyncZod = async (app) => {
       config: { permission: "PRODUCT_SYNC.CHECK" },
     },
     async (req, reply) => reply.status(201).send(await findChanges({ full: req.body.full })),
-  )
-
-  app.get(
-    "/changes",
-    {
-      schema: { querystring: listChangesQuery, response: { 200: syncChangePage } },
-      config: { permission: "PRODUCT_SYNC.VIEW", cache: ["ProductSync"] },
-    },
-    (req) => listChanges(req.query),
   )
 
   app.post(

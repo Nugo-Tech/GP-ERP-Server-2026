@@ -1,6 +1,6 @@
 import { z } from "zod"
 import { dateOnly, money, quantityInput } from "#http/fields.js"
-import { pageQuery, pageResult, documentListLimit, onlySearchesAbove100, searchText } from "#http/pagination.js"
+import { documentListLimit, onlySearchesAbove100, pageQuery, pageResult, searchText } from "#http/pagination.js"
 import { documentCustomer, invoiceItem, invoiceSerialPick, invoiceStatus, paymentMethod } from "#modules/sales/invoices/invoices.schema.js"
 import { paymentProblems } from "#modules/sales/invoices/invoices.rules.js"
 import { quotationStatus } from "#modules/sales/quotations/quotations.schema.js"
@@ -16,81 +16,6 @@ const text = (max: number) => z.string().trim().min(1).max(max)
 const fee = money.refine((value) => value.gt(0), "Must be more than 0").refine((value) => value.decimalPlaces() <= 2, "At most 2 decimals")
 
 export const warrantyInvoiceIdParams = z.object({ id: intId })
-
-const person = z.object({ id: z.string(), name: z.string() })
-
-// What a list row shows of the claim. Warranty quotations show the same.
-export const claimSummary = z.object({
-  id: z.number().int(),
-  troubleshootNumber: z.string(),
-  status: troubleshootStatus,
-  isNonGp: z.boolean(),
-  customerName: z.string().nullable().describe("Non-GP claim: the customer typed on it"),
-  serialNumber: z.string().nullable().describe("The faulty unit's serial"),
-  model: z.string().describe("The faulty unit's model"),
-})
-
-// A list row.
-export const warrantyInvoiceSummary = z.object({
-  id: z.number().int(),
-  draftNumber: z.string().describe("IN26DEC01000003-draft, given on create"),
-  invoiceNumber: z.string().nullable().describe("IN26DEC01000014, given on finalize; show it, else draftNumber"),
-  status: invoiceStatus,
-  customerId: z.string(),
-  customer: person.extend({ code: z.string() }),
-  warrantyClaimId: z.number().int(),
-  warrantyClaim: claimSummary,
-  quotationId: z.number().int().nullable().describe("The warranty quotation it was made from; null when made without one"),
-  quotation: z.object({ id: z.number().int(), quotationNumber: z.string(), status: quotationStatus }).nullable(),
-  paymentMethod: paymentMethod.nullable(),
-  paymentDetails: z.string().nullable(),
-  dueDate: dateOnly,
-  serviceCharge: money.nullable().describe("The claim's fee, without VAT; null: no fee (the invoice is 0.00)"),
-  serviceTaxRate: money.nullable().describe("VAT percent on the fee: the settings' rate, or 0 when no VAT is added; null without a fee"),
-  subtotal: money,
-  discountTotal: money.describe("Always 0"),
-  taxTotal: money,
-  grandTotal: money.describe("0.00 for a free claim"),
-  notes: z.string().nullable(),
-  confirmedBy: z.string().nullable().describe("Who confirmed its payment or credit; kept when cancelled, cleared when undone"),
-  confirmedAt: z.date().nullable(),
-  finalizedBy: z.string().nullable(),
-  finalizedAt: z.date().nullable().describe("The invoice date printed on a finalized invoice"),
-  cancelledBy: z.string().nullable(),
-  cancelledAt: z.date().nullable(),
-  branchId: z.number().int().describe("The branch of the user who made it; GET /branches has its name"),
-  createdBy: z.string().nullable(),
-  creator: person.nullable(),
-  createdAt: z.date(),
-  modifiedBy: z.string().nullable(),
-  modifiedAt: z.date().nullable(),
-  isDeleted: z.boolean(),
-})
-
-export const warrantyInvoice = warrantyInvoiceSummary.extend({
-  customer: documentCustomer,
-  items: z.array(invoiceItem).describe("The replacement products, each at 0.00 with the warranty it gets"),
-  serialPicks: z.array(invoiceSerialPick).describe("The replacement units scanned (picked on the draft, sold once finalized)"),
-  oldInvoiceId: z.number().int().nullable().describe("GP claim: the invoice the faulty unit was sold on"),
-  oldInvoiceNumber: z.string().nullable(),
-  oldSerialItemId: z.number().int().nullable().describe("The faulty unit, when the system knows it"),
-  oldSerialNumber: z.string().nullable(),
-  productModel: z.string().nullable().describe("The faulty unit's model"),
-  warrantyClaim: claimSummary.extend({
-    faultyUnitReceived: z.boolean(),
-    letterReceived: z.boolean(),
-    faultyWarrantyEndsAt: dateOnly.nullable().describe("When the faulty unit's warranty ends (the rest choice); null when unknown"),
-    oldInvoiceFinalizedAt: z.date().nullable().describe("When the faulty unit was sold (its invoice's date)"),
-  }),
-  deliveryNote: z.object({ id: z.number().int(), deliveryNoteNumber: z.string(), status: z.string() }).nullable(),
-  confirmer: person.nullable(),
-  finalizer: person.nullable(),
-  canceller: person.nullable(),
-})
-
-export const warrantyInvoicePage = pageResult(warrantyInvoiceSummary)
-
-export const warrantyInvoiceSummaryList = z.array(warrantyInvoiceSummary)
 
 export const warrantyInvoiceIdsQuery = z.object({
   ids: z
@@ -177,6 +102,81 @@ export const updateWarrantyInvoiceBody = warrantyInvoiceFields.partial()
 export const cancelWarrantyInvoiceBody = z.object({
   reason: text(500).describe("Why it is cancelled (a finalized one: why the issue is reversed)"),
 })
+
+const person = z.object({ id: z.string(), name: z.string() })
+
+// What a list row shows of the claim. Warranty quotations show the same.
+export const claimSummary = z.object({
+  id: z.number().int(),
+  troubleshootNumber: z.string(),
+  status: troubleshootStatus,
+  isNonGp: z.boolean(),
+  customerName: z.string().nullable().describe("Non-GP claim: the customer typed on it"),
+  serialNumber: z.string().nullable().describe("The faulty unit's serial"),
+  model: z.string().describe("The faulty unit's model"),
+})
+
+// A list row.
+export const warrantyInvoiceSummary = z.object({
+  id: z.number().int(),
+  draftNumber: z.string().describe("IN26DEC01000003-draft, given on create"),
+  invoiceNumber: z.string().nullable().describe("IN26DEC01000014, given on finalize; show it, else draftNumber"),
+  status: invoiceStatus,
+  customerId: z.string(),
+  customer: person.extend({ code: z.string() }),
+  warrantyClaimId: z.number().int(),
+  warrantyClaim: claimSummary,
+  quotationId: z.number().int().nullable().describe("The warranty quotation it was made from; null when made without one"),
+  quotation: z.object({ id: z.number().int(), quotationNumber: z.string(), status: quotationStatus }).nullable(),
+  paymentMethod: paymentMethod.nullable(),
+  paymentDetails: z.string().nullable(),
+  dueDate: dateOnly,
+  serviceCharge: money.nullable().describe("The claim's fee, without VAT; null: no fee (the invoice is 0.00)"),
+  serviceTaxRate: money.nullable().describe("VAT percent on the fee: the settings' rate, or 0 when no VAT is added; null without a fee"),
+  subtotal: money,
+  discountTotal: money.describe("Always 0"),
+  taxTotal: money,
+  grandTotal: money.describe("0.00 for a free claim"),
+  notes: z.string().nullable(),
+  confirmedBy: z.string().nullable().describe("Who confirmed its payment or credit; kept when cancelled, cleared when undone"),
+  confirmedAt: z.date().nullable(),
+  finalizedBy: z.string().nullable(),
+  finalizedAt: z.date().nullable().describe("The invoice date printed on a finalized invoice"),
+  cancelledBy: z.string().nullable(),
+  cancelledAt: z.date().nullable(),
+  branchId: z.number().int().describe("The branch of the user who made it; GET /branches has its name"),
+  createdBy: z.string().nullable(),
+  creator: person.nullable(),
+  createdAt: z.date(),
+  modifiedBy: z.string().nullable(),
+  modifiedAt: z.date().nullable(),
+  isDeleted: z.boolean(),
+})
+
+export const warrantyInvoice = warrantyInvoiceSummary.extend({
+  customer: documentCustomer,
+  items: z.array(invoiceItem).describe("The replacement products, each at 0.00 with the warranty it gets"),
+  serialPicks: z.array(invoiceSerialPick).describe("The replacement units scanned (picked on the draft, sold once finalized)"),
+  oldInvoiceId: z.number().int().nullable().describe("GP claim: the invoice the faulty unit was sold on"),
+  oldInvoiceNumber: z.string().nullable(),
+  oldSerialItemId: z.number().int().nullable().describe("The faulty unit, when the system knows it"),
+  oldSerialNumber: z.string().nullable(),
+  productModel: z.string().nullable().describe("The faulty unit's model"),
+  warrantyClaim: claimSummary.extend({
+    faultyUnitReceived: z.boolean(),
+    letterReceived: z.boolean(),
+    faultyWarrantyEndsAt: dateOnly.nullable().describe("When the faulty unit's warranty ends (the rest choice); null when unknown"),
+    oldInvoiceFinalizedAt: z.date().nullable().describe("When the faulty unit was sold (its invoice's date)"),
+  }),
+  deliveryNote: z.object({ id: z.number().int(), deliveryNoteNumber: z.string(), status: z.string() }).nullable(),
+  confirmer: person.nullable(),
+  finalizer: person.nullable(),
+  canceller: person.nullable(),
+})
+
+export const warrantyInvoicePage = pageResult(warrantyInvoiceSummary)
+
+export const warrantyInvoiceSummaryList = z.array(warrantyInvoiceSummary)
 
 export type ListWarrantyInvoicesQuery = z.infer<typeof listWarrantyInvoicesQuery>
 export type CreateWarrantyInvoiceBody = z.infer<typeof createWarrantyInvoiceBody>

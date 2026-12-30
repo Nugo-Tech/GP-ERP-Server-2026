@@ -186,5 +186,12 @@ describe("a create sent twice with one Idempotency-Key", () => {
     expect([a.statusCode, b.statusCode]).toEqual([201, 201])
     expect(a.json().id).toBe(b.json().id)
     expect(await db.internalRequisition.count({ where: { requestKey: { in: [key, together] } } })).toBe(2)
+
+    // The retry still finds its IR when the supplier was deleted meanwhile; a new create is refused.
+    await db.supplier.update({ where: { id: supplierId }, data: { isDeleted: true } })
+    const [retried, refused] = [await send(key), await send(crypto.randomUUID())]
+    await db.supplier.update({ where: { id: supplierId }, data: { isDeleted: false } })
+    expect([retried.statusCode, retried.json().id]).toEqual([201, first.json().id])
+    expect(refused.statusCode).toBe(400)
   })
 })

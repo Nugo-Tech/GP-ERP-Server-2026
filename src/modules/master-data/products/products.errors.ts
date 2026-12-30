@@ -13,6 +13,13 @@ export class ProductDeletedError extends AppError {
   }
 }
 
+/** A product in use always has an active category, so it can't come back into a deleted one. */
+export class ProductCategoryDeletedError extends AppError {
+  constructor(sku: string, category: string) {
+    super(409, "PRODUCT_CATEGORY_DELETED", `${sku} can't be restored because its category "${category}" is deleted: restore the category first, or pick another one`)
+  }
+}
+
 /** A product still holding stock can't be deleted: its stock is adjusted out first, so no stock hides behind a deleted product. */
 export class ProductHasStockError extends AppError {
   constructor(sku: string, onHand: number, inTransit: number) {

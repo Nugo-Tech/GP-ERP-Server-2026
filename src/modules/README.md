@@ -11,10 +11,10 @@ frontend's sidebar sections, so a screen in `../GP-ERP-Client/src/pages` is easy
 | `sales/` | quotations, invoices, delivery-notes, credit-notes, sales-overview | selling: quote, invoice, deliver, credit | [sales](sales/README.md) |
 | `procurement/` | internal-requisitions, purchase-orders, goods-received-notes, purchase-overview | buying: request, order, receive | [procurement](procurement/README.md) |
 | `warehouse/` | stock, stock-transfers, serial-items, warehouses | where goods are and how many | [warehouse](warehouse/README.md) |
-| `after-sales/` | repair-received-notes, repairs, repair-invoices, troubleshoots, warranty-invoices | repairs and warranty replacements | [after-sales](after-sales/README.md) |
+| `after-sales/` | repair-received-notes, repairs, repair-quotations, repair-invoices, troubleshoots, warranty-quotations, warranty-invoices | repairs and warranty replacements | [after-sales](after-sales/README.md) |
 | `admin/` | users, roles, permissions, branches, settings, dropdowns, approvals, countries | who may do what, company settings | [admin](admin/README.md) |
 | `system/` | auth, numbers, events, health | sign-in, document numbers, live updates, health check | [system](system/README.md) |
-| `reports/` | revenue | figures for management (the reports module grows here) | [reports](reports/README.md) |
+| `reports/` | invoice-report, item-report, quotation-report, sales-summary, revenue | figures for management | [reports](reports/README.md) |
 | `old-erp-migration/` | none: a command, not an API | moving the old ERP's data; removed when the old ERP is retired | [old-erp-migration](old-erp-migration/README.md) |
 
 ## How a module is mounted
@@ -33,7 +33,8 @@ Their permission keys (`SALES_OVERVIEW.*`, `PURCHASE_OVERVIEW.*`) and Prisma mod
 
 ## The fixed files of a module
 
-Every module has only the files it needs, and each file name has one meaning:
+Every module has only the files it needs, and each file name has one meaning. The order inside each kind of file, naming
+and how functions are split are in `.claude/skills/backend-code/SKILL.md`.
 
 | File | Holds | Never holds |
 |---|---|---|
@@ -86,7 +87,7 @@ The ones taking a `tx` run inside the caller's transaction.
 |---|---|---|
 | `receive`, `commit`, `release`, `issue`, `returnIssued`, `adjust`, `unissue`, and for transfers `reserve`, `unreserve`, `reserveForInvoice`, `unreserveForInvoice`, `send`, `receiveTransfer`, `receiveForInvoice` (tx, …): the only way stock figures change, each writing a `StockMovement` | `warehouse/stock` | products (adjustments), invoices, delivery-notes, goods-received-notes, stock-transfers, repairs; warranty-invoices through `invoices.service.stock.ts` |
 | `invoiceStockOnTransfers(tx, invoiceId)`: an invoice's committed stock that is on stock transfers | `warehouse/stock-transfers` | invoices (cancel), delivery-notes (verify, issue) |
-| `addUnits`, `removeUnits`, `countUnitsInStock` (tx, …) and every rule about serial units | `warehouse/serial-items` (`serial-items.service.units.ts`) | products, goods-received-notes, invoices, delivery-notes, repairs |
+| `registerUnits`, `removeUnits`, `stockWithoutSerial` (tx, …) and every rule about serial units | `warehouse/serial-items` (`serial-items.service.units.ts`) | products, goods-received-notes, invoices, delivery-notes, repairs |
 | `nextDocumentNumber(tx, type, branchId, { draft })` | `system/numbers` | every document |
 | `readRequestKey()`, `documentMadeWith(tx, table, key)`: every document create takes `Idempotency-Key`, so a repeated create returns the first document | `platform/http/requestKey.ts` | every document create |
 | `referenceNumbers()`, `assertReferencesFit()`: the old invoice and unit an after-sales document is about | `sales/quotations` (`quotations.service.references.ts`) | repair-received-notes, troubleshoots |

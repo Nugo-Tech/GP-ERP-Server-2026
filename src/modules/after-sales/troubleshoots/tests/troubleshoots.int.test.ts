@@ -155,6 +155,21 @@ describe("a troubleshoot's life", () => {
     expect((await create({ customerId, serialNumber: "X1", model: "X" }, viewer)).statusCode).toBe(403)
   })
 
+  it("refuses a unit Gunda Power never sold on a non-GP claim, whatever became of it, on create and on edit", async () => {
+    const nonGp = { isNonGp: true, customerName: "Nimal", customerPhone: "0771234567" }
+    for (const [status, warehouseId] of [["inStock", await mainWarehouseId()], ["usedForRepair", null], ["removed", null]] as const) {
+      await db.serialItem.update({ where: { id: stockUnitId }, data: { status, warehouseId } })
+      const res = await create({ ...nonGp, serialNumber: `${serial}-STOCK` })
+      expect(res.statusCode).toBe(400)
+      expect(res.json().error.message).toContain("isn't sold to any customer")
+    }
+    await db.serialItem.update({ where: { id: stockUnitId }, data: { status: "inStock", warehouseId: await mainWarehouseId() } })
+
+    const other = await create({ ...nonGp, serialNumber: `${serial}-ELSEWHERE`, model: "Other 5K" })
+    expect(other.json()).toMatchObject({ serialItemId: null, serialNumber: `${serial}-ELSEWHERE` })
+    expect((await call("PATCH", `/${other.json().id}`, { serialNumber: `${serial}-STOCK` })).statusCode).toBe(400)
+  })
+
   it("saves a non-GP claim with a typed customer and model, and deletes it while in progress", async () => {
     const res = await create({ isNonGp: true, customerName: "Nimal", customerPhone: "0771234567", customerEmail: "Nimal@Example.com", model: "Other 5K" })
     expect(res.json()).toMatchObject({ isNonGp: true, customerEmail: "nimal@example.com", serialItemId: null, productId: null, model: "Other 5K" })

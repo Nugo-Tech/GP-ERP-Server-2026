@@ -3,7 +3,6 @@ import { actorOf } from "#security/auth.plugin.js"
 import { category, categoryIdParams, categoryList, createCategoryBody, listCategoriesQuery, updateCategoryBody } from "./categories.schema.js"
 import { createCategory, deleteCategory, getCategory, listCategories, updateCategory } from "./categories.service.js"
 
-// Categories are part of the product catalogue, so they use the PRODUCTS permissions.
 const routes: FastifyPluginAsyncZod = async (app) => {
   app.get(
     "/",

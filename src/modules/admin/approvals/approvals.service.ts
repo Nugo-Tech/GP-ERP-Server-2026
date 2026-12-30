@@ -7,7 +7,15 @@ import type { UpdateApprovalRuleBody } from "./approvals.schema.js"
 // The rules (Admin → Approvals), and the decisions the screens in approvals.rules.ts record. Who may approve or reject is
 // only the screen's permission (<SCREEN>.APPROVE / .REJECT), so a user who has it can approve their own document.
 
-const toRule = (screen: ApprovalScreen, isRequired: boolean | undefined) => ({
+export interface ApprovalInput {
+  screen: ApprovalScreen
+  documentId: number
+  decision: ApprovalDecision
+  reason?: string // required when rejecting (the Approval_reason_check constraint)
+  isAutomatic?: boolean // approved on save, because the screen didn't need approval
+}
+
+const toApprovalRule = (screen: ApprovalScreen, isRequired: boolean | undefined) => ({
   screen,
   label: APPROVAL_SCREENS[screen],
   isRequired: isRequired ?? true,
@@ -15,24 +23,14 @@ const toRule = (screen: ApprovalScreen, isRequired: boolean | undefined) => ({
 
 /** Every screen in approvals.rules.ts, saved or not. */
 export async function listApprovalRules() {
-  const rows = new Map((await db.approvalRule.findMany()).map((row) => [row.id, row.isRequired]))
-  return APPROVAL_SCREEN_CODES.map((screen) => toRule(screen, rows.get(screen)))
-}
-
-export async function updateApprovalRule(screen: ApprovalScreen, { isRequired }: UpdateApprovalRuleBody, actor: Actor) {
-  const row = await db.approvalRule.upsert({
-    where: { id: screen },
-    create: { id: screen, isRequired, createdBy: actor.id },
-    update: { isRequired, modifiedBy: actor.id, modifiedAt: new Date() },
-  })
-  return toRule(screen, row.isRequired)
+  const savedRules = new Map((await db.approvalRule.findMany()).map((rule) => [rule.id, rule.isRequired]))
+  return APPROVAL_SCREEN_CODES.map((screen) => toApprovalRule(screen, savedRules.get(screen)))
 }
 
 /** Whether the screen's documents need approval now. A rule nobody has saved yet means yes. */
 export async function isApprovalRequired(screen: ApprovalScreen, tx?: Prisma.TransactionClient) {
-  const args = { where: { id: screen }, select: { isRequired: true } } satisfies Prisma.ApprovalRuleFindUniqueArgs
-  const row = tx ? await tx.approvalRule.findUnique(args) : await db.approvalRule.findUnique(args)
-  return row?.isRequired ?? true
+  const rule = await (tx ?? db).approvalRule.findUnique({ where: { id: screen }, select: { isRequired: true } })
+  return rule?.isRequired ?? true
 }
 
 /** The status a document starts with on save: pending, or approved when its screen doesn't need approval now. */
@@ -40,17 +38,34 @@ export async function savedStatus(screen: ApprovalScreen, tx: Prisma.Transaction
   return (await isApprovalRequired(screen, tx)) ? "pending" : "approved"
 }
 
+/** A document's decisions, oldest first, with who made them (the approvalList response schema). */
+export function listApprovals(screen: ApprovalScreen, documentId: number) {
+  return db.approval.findMany({
+    where: { screen, documentId, isDeleted: false },
+    select: {
+      id: true,
+      decision: true,
+      isAutomatic: true,
+      reason: true,
+      createdAt: true,
+      creator: { select: { id: true, name: true } },
+    },
+    orderBy: { id: "asc" },
+  })
+}
+
+export async function updateApprovalRule(screen: ApprovalScreen, { isRequired }: UpdateApprovalRuleBody, actor: Actor) {
+  const rule = await db.approvalRule.upsert({
+    where: { id: screen },
+    create: { id: screen, isRequired, createdBy: actor.id },
+    update: { isRequired, modifiedBy: actor.id, modifiedAt: new Date() },
+  })
+  return toApprovalRule(screen, rule.isRequired)
+}
+
 /** Records the automatic approval of a document saved as approved, in the transaction that saved it. */
 export function approveOnSave(tx: Prisma.TransactionClient, screen: ApprovalScreen, documentId: number, actor: Actor) {
   return recordApproval(tx, { screen, documentId, decision: "approved", isAutomatic: true }, actor)
-}
-
-export interface ApprovalInput {
-  screen: ApprovalScreen
-  documentId: number
-  decision: ApprovalDecision
-  reason?: string // required when rejecting (the Approval_reason_check constraint)
-  isAutomatic?: boolean // approved on save, because the screen didn't need approval
 }
 
 /**
@@ -67,21 +82,5 @@ export function recordApproval(tx: Prisma.TransactionClient, input: ApprovalInpu
       isAutomatic: input.isAutomatic ?? false,
       createdBy: actor.id,
     },
-  })
-}
-
-/** A document's decisions, oldest first, with who made them (the approvalList response schema). */
-export function listApprovals(screen: ApprovalScreen, documentId: number) {
-  return db.approval.findMany({
-    where: { screen, documentId, isDeleted: false },
-    select: {
-      id: true,
-      decision: true,
-      isAutomatic: true,
-      reason: true,
-      createdAt: true,
-      creator: { select: { id: true, name: true } },
-    },
-    orderBy: { id: "asc" },
   })
 }

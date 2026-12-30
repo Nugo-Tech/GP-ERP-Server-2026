@@ -14,6 +14,13 @@ export class QuotationInvoiceNotCancelledError extends AppError {
   }
 }
 
+/** A deleted quotation is restored (`PATCH { isDeleted: false }`) before anything else on it changes. */
+export class QuotationDeletedError extends AppError {
+  constructor(id: number) {
+    super(409, "QUOTATION_DELETED", `Quotation ${id} is deleted. Restore it before changing it.`)
+  }
+}
+
 /** Someone tried to change the details or lines of, or delete, a quotation that isn't active. Its status can still change. */
 export class QuotationNotActiveError extends AppError {
   constructor(id: number) {

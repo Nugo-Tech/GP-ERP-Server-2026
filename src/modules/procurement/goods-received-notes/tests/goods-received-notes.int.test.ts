@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import type { App } from "#app.js"
 import { db } from "#core/db.js"
 import { checkStock } from "#modules/warehouse/stock/stock.service.js"
-import { cleanupTestUsers, keepApprovalRule, mainWarehouseId, replacementWarehouseId, signIn, startApp, type TestUser } from "#test/helpers.js"
+import { cleanupTestUsers, keepApprovalRule, mainBranchId, mainWarehouseId, replacementWarehouseId, signIn, startApp, waitForChange, type TestUser } from "#test/helpers.js"
 
 // Uses ERP-DB like every integration test, and also uses up IR, PO and GRN numbers. Changes the real
 // INTERNAL_REQUISITIONS, PURCHASE_ORDERS and GOODS_RECEIVED_NOTES approval rules; afterAll puts them back.
@@ -56,10 +56,10 @@ afterAll(async () => {
   const orders = await ids(db.purchaseOrder.findMany({ where: byRequisition, select: { id: true } }))
   const notes = await ids(db.goodsReceivedNote.findMany({ where: byRequisition, select: { id: true } }))
   const requisitions = await ids(db.internalRequisition.findMany({ where: { supplierId }, select: { id: true } }))
-  const units = { serialItem: { productId: serialProductId } }
+  const units = { serialItem: { product: { sku: { startsWith: `TEST-${stamp}` } } } }
   await db.serialItemMovement.deleteMany({ where: units })
   await db.serialItemAccessory.deleteMany({ where: units })
-  await db.serialItem.deleteMany({ where: { productId: serialProductId } })
+  await db.serialItem.deleteMany({ where: units.serialItem })
   await db.approval.deleteMany({ where: { screen: "GOODS_RECEIVED_NOTES", documentId: { in: notes } } })
   await db.approval.deleteMany({ where: { screen: "PURCHASE_ORDERS", documentId: { in: orders } } })
   await db.approval.deleteMany({ where: { screen: "INTERNAL_REQUISITIONS", documentId: { in: requisitions } } })
@@ -75,6 +75,9 @@ afterAll(async () => {
   await db.internalRequisitionItem.deleteMany({ where: { internalRequisition: { supplierId } } })
   await db.internalRequisition.deleteMany({ where: { supplierId } })
   await db.supplier.deleteMany({ where: { code: `TEST-${stamp}` } })
+  await db.invoice.deleteMany({ where: { draftNumber: `TEST-${stamp}-draft` } })
+  await db.salesOrder.deleteMany({ where: { orderNumber: `TEST-SO-${stamp}` } })
+  await db.customer.deleteMany({ where: { code: `TEST-${stamp}` } })
   await db.product.deleteMany({ where: { sku: { startsWith: `TEST-${stamp}` } } })
   await db.category.deleteMany({ where: { name: `TEST-${stamp}` } })
   await cleanupTestUsers()
@@ -100,6 +103,26 @@ async function approvedOrder(isInternational = false) {
   const po = await send("POST", "/purchase-orders", { internalRequisitionId: irId, supplierId, items: lines })
   expect(po.json().status).toBe("approved")
   return { irId, poId: po.json().id as number }
+}
+
+/** A finalized invoice without lines, for a unit to be sold on. */
+async function finalizedInvoice() {
+  const branchId = await mainBranchId()
+  const customer = await db.customer.create({ data: { code: `TEST-${stamp}`, type: "B2B", name: `Test Customer ${stamp}`, country: "LKA" } })
+  const salesOrder = await db.salesOrder.create({ data: { orderNumber: `TEST-SO-${stamp}`, branchId } })
+  return db.invoice.create({
+    data: {
+      draftNumber: `TEST-${stamp}-draft`,
+      invoiceNumber: `TEST-${stamp}`,
+      status: "finalized",
+      finalizedAt: new Date(),
+      salesOrderId: salesOrder.id,
+      customerId: customer.id,
+      salesManagerId: user.id,
+      dueDate: new Date(),
+      branchId,
+    },
+  })
 }
 
 let mainId: number // the Main warehouse, where the goods arrive
@@ -467,7 +490,7 @@ describe("editing a delivery already in stock", () => {
   it("refuses a warehouse move once a serial unit was sold", async () => {
     await send("POST", `/goods-received-notes/${id}/serials`, { warehouseId: mainId, productId: serialProductId, units: [{ serialNumber: serial(50) }] })
     const unit = await db.serialItem.findFirstOrThrow({ where: { serialNumber: serial(50) } })
-    const invoice = await db.invoice.findFirstOrThrow({ select: { id: true } })
+    const invoice = await finalizedInvoice()
     await db.serialItem.update({ where: { id: unit.id }, data: { status: "sold", invoiceId: invoice.id } })
     try {
       const res = await send("PUT", `/goods-received-notes/${id}/deliveries/1`, delivery(6, 2, { warehouseId: replacementId }))
@@ -475,6 +498,115 @@ describe("editing a delivery already in stock", () => {
     } finally {
       await db.serialItem.update({ where: { id: unit.id }, data: { status: "inStock", invoiceId: null } })
     }
+  })
+})
+
+// A decrease follows the same rules whether or not the same edit also moves the delivery to another warehouse.
+describe.each([{ moves: false }, { moves: true }])("lowering a delivery in stock (moved to another warehouse: $moves)", ({ moves }) => {
+  let otherId: number
+  let replacementId: number
+  let next = moves ? 1000 : 2000
+
+  beforeAll(async () => {
+    replacementId = await replacementWarehouseId()
+    otherId = moves ? replacementId : mainId
+  })
+
+  /** A new product with 5 in Main from delivery 1 of its own GRN (beside 1 of another product), `serials` of them with one. */
+  async function inStock(trackingType: "quantity" | "serial", serials = 0) {
+    const { categoryId } = await db.product.findUniqueOrThrow({ where: { id: productId }, select: { categoryId: true } })
+    const sku = `TEST-${stamp}-${next++}`
+    const { id: lowered } = await db.product.create({ data: { sku, title: sku, categoryId, warrantyMonths: 12, trackingType } })
+    const lines = (quantity: number) => [{ productId, quantity: 1 }, ...(quantity ? [{ productId: lowered, quantity }] : [])]
+    const ir = await send("POST", "/internal-requisitions", { supplierId, isInternational: true, items: lines(5) })
+    const id = await draftOf({ irId: ir.json().id, poId: null })
+    await send("POST", `/goods-received-notes/${id}/deliveries`, { warehouseId: mainId, items: lines(5) })
+    expect((await send("POST", `/goods-received-notes/${id}/mark-partially-completed`)).statusCode).toBe(200)
+    if (serials > 0) {
+      const units = Array.from({ length: serials }, () => ({ serialNumber: serial(next++) }))
+      expect((await send("POST", `/goods-received-notes/${id}/serials`, { warehouseId: mainId, productId: lowered, units })).statusCode).toBe(200)
+    }
+    return {
+      productId: lowered,
+      /** Saves the delivery with this quantity (0 leaves the product out). */
+      lowerTo: async (quantity: number) => {
+        const res = await send("PUT", `/goods-received-notes/${id}/deliveries/1`, { warehouseId: otherId, items: lines(quantity) })
+        expect(await checkStock([lowered, productId])).toEqual([])
+        return res
+      },
+    }
+  }
+
+  const onHand = async (id: string) =>
+    (await db.stockLevel.findMany({ where: { productId: id, onHand: { gt: 0 } } })).map((level) => [level.warehouseId, level.onHand.toNumber()])
+
+  it("never goes below the serial numbers recorded on it", async () => {
+    const goods = await inStock("serial", 3)
+    for (const quantity of [2, 0]) {
+      const res = await goods.lowerTo(quantity)
+      expect(res.statusCode).toBe(409)
+      expect(res.json().error.message).toMatch(/3 serial numbers are recorded on this delivery/)
+    }
+    expect(await onHand(goods.productId)).toEqual([[mainId, 5]])
+    expect((await goods.lowerTo(3)).statusCode).toBe(200)
+    expect(await onHand(goods.productId)).toEqual([[otherId, 3]])
+    expect(await db.serialItem.count({ where: { productId: goods.productId, warehouseId: otherId, status: "inStock" } })).toBe(3)
+  })
+
+  it("takes back only what is still available", async () => {
+    const goods = await inStock("quantity")
+    await db.product.update({ where: { id: goods.productId }, data: { stockCommitted: 4, stockAvailable: 1 } })
+    const res = await goods.lowerTo(3)
+    expect(res.json().error).toMatchObject({ code: "GOODS_RECEIVED_NOTE_STOCK", message: expect.stringMatching(/only 1 of the 2 to take back are still available/) })
+    expect((await goods.lowerTo(4)).statusCode).toBe(200)
+    expect(await stockAvailable(goods.productId)).toBe(0)
+    // Sold out: the same or a larger quantity still saves.
+    expect((await goods.lowerTo(4)).statusCode).toBe(200)
+    expect((await goods.lowerTo(5)).statusCode).toBe(200)
+    expect(await onHand(goods.productId)).toEqual([[otherId, 5]])
+  })
+
+  it("takes back only units without a serial number", async () => {
+    const goods = await inStock("serial")
+    // 4 of the 5 got their serial another way than on this delivery (e.g. scanned at a sale that was cancelled).
+    await db.serialItem.createMany({ data: Array.from({ length: 4 }, () => ({ productId: goods.productId, serialNumber: serial(next++), warehouseId: mainId })) })
+    const res = await goods.lowerTo(3)
+    expect(res.json().error).toMatchObject({ code: "GOODS_RECEIVED_NOTE_STOCK", message: expect.stringMatching(/without a serial number .* fewer than the 2/) })
+    expect((await goods.lowerTo(4)).statusCode).toBe(200)
+    expect(await onHand(goods.productId)).toEqual([[otherId, 4]])
+  })
+
+  it("counts the units of every warehouse, as a transfer moves quantities and leaves the units' warehouse", async () => {
+    const goods = await inStock("serial")
+    await db.serialItem.createMany({
+      data: Array.from({ length: 4 }, () => ({ productId: goods.productId, serialNumber: serial(next++), warehouseId: replacementId })),
+    })
+    expect((await goods.lowerTo(3)).statusCode).toBe(409)
+    expect((await goods.lowerTo(4)).statusCode).toBe(200)
+  })
+})
+
+describe("cached lists of the order", () => {
+  it("drops an IR and a PO from the open ones as soon as their GRN is finished", async () => {
+    const { irId, poId } = await approvedOrder()
+    const id = await draftOf({ irId, poId })
+    await send("POST", `/goods-received-notes/${id}/deliveries`, delivery(8, 3))
+    // Old, so only being open keeps them in a list since tomorrow.
+    const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10)
+    const lists = [
+      { url: `/internal-requisitions?supplierId=${supplierId}&since=${tomorrow}&limit=100`, document: irId },
+      { url: `/purchase-orders?supplierId=${supplierId}&since=${tomorrow}&limit=100`, document: poId },
+    ]
+    const listed = async (url: string) => (await send("GET", url)).json().data.map((row: { id: number }) => row.id)
+    for (const { url, document } of lists) expect(await listed(url)).toContain(document)
+    const detail = await send("GET", `/internal-requisitions/${irId}`)
+    expect(detail.json().goodsReceivedNotes).toEqual([expect.objectContaining({ id, status: "draft" })])
+
+    const changed = waitForChange("GoodsReceivedNote")
+    expect((await send("POST", `/goods-received-notes/${id}/complete`)).statusCode).toBe(200)
+    await changed
+    for (const { url, document } of lists) expect(await listed(url)).not.toContain(document)
+    expect((await send("GET", `/internal-requisitions/${irId}`)).json().goodsReceivedNotes).toEqual([expect.objectContaining({ id, status: "completed" })])
   })
 })
 

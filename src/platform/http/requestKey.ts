@@ -21,6 +21,7 @@ export type KeyedTable =
   | "GoodsReceivedNoteDelivery"
   | "StockTransferShipment"
   | "StockTransferReceipt"
+  | "StockAdjustment"
 
 /** Advisory lock namespace (pg_advisory_xact_lock's first key) for request keys; serial numbers use 1. */
 const REQUEST_KEY_LOCK = 2

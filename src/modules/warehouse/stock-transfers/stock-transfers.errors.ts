@@ -1,5 +1,4 @@
-import type { Prisma } from "#generated/prisma/client.js"
-import type { StockTransferStatus } from "#generated/prisma/client.js"
+import type { Prisma, StockTransferStatus } from "#generated/prisma/client.js"
 import { AppError } from "#http/errors.js"
 
 /** Editing is for pending and rejected transfers only. */

@@ -17,19 +17,21 @@ import {
   reasonBody,
 } from "./goods-received-notes.schema.js"
 import {
-  addDelivery,
-  addSerials,
   cancelGoodsReceivedNote,
-  completeGoodsReceivedNote,
-  completeIncompleteGoodsReceivedNote,
   getGoodsReceivedNote,
-  getOrderReceipt,
   listGoodsReceivedNotes,
   listGoodsReceivedNotesByIds,
-  markPartiallyCompleted,
 } from "./goods-received-notes.service.js"
 import { approveGoodsReceivedNote, rejectGoodsReceivedNote, submitGoodsReceivedNote } from "./goods-received-notes.service.approval.js"
+import { addDelivery } from "./goods-received-notes.service.deliveries.js"
 import { editDelivery } from "./goods-received-notes.service.edit.js"
+import { getOrderReceipt } from "./goods-received-notes.service.order.js"
+import { addSerials } from "./goods-received-notes.service.serials.js"
+import {
+  completeGoodsReceivedNote,
+  completeIncompleteGoodsReceivedNote,
+  markPartiallyCompleted,
+} from "./goods-received-notes.service.stock.js"
 
 const detailTables = [
   "GoodsReceivedNote",
@@ -47,7 +49,8 @@ const detailTables = [
 ]
 
 // Approved once, before its first goods go into stock (docs/decisions/document-lifecycles.md, decision 7). A GRN is
-// created as a draft by its PO's or international IR's own action (POST /purchase-orders/:id/goods-received-note, POST /internal-requisitions/:id/goods-received-note).
+// created as a draft by its PO's or international IR's own action (POST /purchase-orders/:id/goods-received-note,
+// POST /internal-requisitions/:id/goods-received-note).
 const routes: FastifyPluginAsyncZod = async (app) => {
   app.get(
     "/",

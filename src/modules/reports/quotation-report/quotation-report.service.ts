@@ -1,11 +1,36 @@
 import { db } from "#core/db.js"
 import { Prisma } from "#generated/prisma/client.js"
 import { cancelledInvoiceStatuses } from "#modules/sales/invoices/invoices.rules.js"
-import { checkAmountRange, checkPeriod, checkRowCount } from "./quotation-report.rules.js"
+import { assertAmountRange, assertPeriod, assertRowCount } from "./quotation-report.rules.js"
 import type { QuotationReportQuery } from "./quotation-report.schema.js"
 
+/** The quotations the report lists. Refuses a period, amount range or number of quotations the report doesn't take. */
+async function quotationWhere(query: QuotationReportQuery) {
+  const { from, to, branch, status, customer, salesManager, minAmount, maxAmount } = query
+  assertPeriod(from, to)
+  assertAmountRange(minAmount, maxAmount)
+  const where = {
+    type: "sales",
+    isDeleted: false,
+    quotationDate: { gte: new Date(from), lte: new Date(to) },
+    ...(branch === undefined ? {} : { branchId: branch }),
+    ...(status === undefined ? {} : { status }),
+    ...(customer === undefined ? {} : { customerId: customer }),
+    ...(salesManager === undefined ? {} : { salesManagerId: salesManager }),
+    ...(minAmount === undefined && maxAmount === undefined
+      ? {}
+      : { grandTotal: { ...(minAmount === undefined ? {} : { gte: minAmount }), ...(maxAmount === undefined ? {} : { lte: maxAmount }) } }),
+  } satisfies Prisma.QuotationWhereInput
+  assertRowCount(await db.quotation.count({ where }))
+  return where
+}
+
+function zero() {
+  return new Prisma.Decimal(0)
+}
+
 export async function quotationReport(query: QuotationReportQuery) {
-  const where = await datedIn(query)
+  const where = await quotationWhere(query)
   const [rows, sums, statuses] = await Promise.all([
     db.quotation.findMany({
       where,
@@ -45,18 +70,18 @@ export async function quotationReport(query: QuotationReportQuery) {
 }
 
 export async function quotationReportDetails(query: QuotationReportQuery) {
-  const where = await datedIn(query)
-  const party = { select: { name: true } } as const
+  const where = await quotationWhere(query)
+  const nameOnly = { select: { name: true } } as const
   return db.quotation.findMany({
     where,
     orderBy: [{ quotationDate: "desc" }, { id: "desc" }],
     include: {
       customer: { select: { code: true, name: true, phones: true, email: true, contactPerson: true, vatNumber: true } },
-      salesManager: party,
-      confirmedBy: party,
-      canceller: party,
-      creator: party,
-      branch: party,
+      salesManager: nameOnly,
+      confirmedBy: nameOnly,
+      canceller: nameOnly,
+      creator: nameOnly,
+      branch: nameOnly,
       // The invoice made from it, if any (at most one isn't cancelled).
       invoices: {
         where: { isDeleted: false, status: { notIn: cancelledInvoiceStatuses } },
@@ -70,28 +95,4 @@ export async function quotationReportDetails(query: QuotationReportQuery) {
       },
     },
   })
-}
-
-async function datedIn(query: QuotationReportQuery) {
-  const { from, to, branch, status, customer, salesManager, minAmount, maxAmount } = query
-  checkPeriod(from, to)
-  checkAmountRange(minAmount, maxAmount)
-  const where = {
-    type: "sales",
-    isDeleted: false,
-    quotationDate: { gte: new Date(from), lte: new Date(to) },
-    ...(branch === undefined ? {} : { branchId: branch }),
-    ...(status === undefined ? {} : { status }),
-    ...(customer === undefined ? {} : { customerId: customer }),
-    ...(salesManager === undefined ? {} : { salesManagerId: salesManager }),
-    ...(minAmount === undefined && maxAmount === undefined
-      ? {}
-      : { grandTotal: { ...(minAmount === undefined ? {} : { gte: minAmount }), ...(maxAmount === undefined ? {} : { lte: maxAmount }) } }),
-  } satisfies Prisma.QuotationWhereInput
-  checkRowCount(await db.quotation.count({ where }))
-  return where
-}
-
-function zero() {
-  return new Prisma.Decimal(0)
 }

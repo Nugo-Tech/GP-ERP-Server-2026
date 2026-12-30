@@ -14,12 +14,6 @@ export const STATUSES_FOR = {
   reopen: ["cancelled"],
 } as const satisfies Record<string, readonly RepairReceivedNoteStatus[]>
 
-export type RepairReceivedNoteAction = keyof typeof STATUSES_FOR
-
-/** Whether `action` is allowed on a note in `status`. */
-export const allows = (action: RepairReceivedNoteAction, status: RepairReceivedNoteStatus) =>
-  (STATUSES_FOR[action] as readonly RepairReceivedNoteStatus[]).includes(status)
-
 /** The item is still with the technical team: in a list's window however old, and can't be taken in again meanwhile. */
 export const OPEN_STATUSES: RepairReceivedNoteStatus[] = ["received", "repairConfirmed", "repairCreated", "repairCompleted"]
 
@@ -32,6 +26,12 @@ export const STATUS_WORDS: Record<RepairReceivedNoteStatus, string> = {
   issued: "issued",
   cancelled: "cancelled",
 }
+
+export type RepairReceivedNoteAction = keyof typeof STATUSES_FOR
+
+/** Whether `action` is allowed on a note in `status`. */
+export const allows = (action: RepairReceivedNoteAction, status: RepairReceivedNoteStatus) =>
+  (STATUSES_FOR[action] as readonly RepairReceivedNoteStatus[]).includes(status)
 
 /**
  * Where reopening a cancelled job takes it (plan D20): back to the status it was cancelled at, except that a job whose
@@ -93,8 +93,8 @@ export interface RequesterFields {
  */
 export function requesterProblems(fields: RequesterFields) {
   const problems: Partial<Record<keyof RequesterFields, string>> = {}
-  const given = [fields.requesterName, fields.requesterPhone, fields.requesterAddress, fields.requesterNote].some((value) => value !== null)
-  if (fields.isNonGp && given) problems.requesterName = "A non-GP item's customer is the person who brought it: type them as the customer"
-  else if (given && fields.requesterName === null) problems.requesterName = "Type the name of the person who brought it"
+  const hasRequester = [fields.requesterName, fields.requesterPhone, fields.requesterAddress, fields.requesterNote].some((value) => value !== null)
+  if (fields.isNonGp && hasRequester) problems.requesterName = "A non-GP item's customer is the person who brought it: type them as the customer"
+  else if (hasRequester && fields.requesterName === null) problems.requesterName = "Type the name of the person who brought it"
   return problems
 }

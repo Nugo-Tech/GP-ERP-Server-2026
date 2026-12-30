@@ -1,13 +1,13 @@
 import { z } from "zod"
 import { CreditNoteStatus, CreditNoteType } from "#generated/prisma/enums.js"
 import { dateOnly, money, quantity } from "#http/fields.js"
-import { pageQuery, pageResult, documentListLimit, onlySearchesAbove100, searchText } from "#http/pagination.js"
-import { discountType, quotationItemInput, invoiceType, quotationStatus, calculationVersion, expectedGrandTotal } from "#modules/sales/quotations/quotations.schema.js"
+import { documentListLimit, onlySearchesAbove100, pageQuery, pageResult, searchText } from "#http/pagination.js"
+import { approvalList } from "#modules/admin/approvals/approvals.schema.js"
 import { vatMethod } from "#modules/admin/settings/settings.schema.js"
 import { trackingType } from "#modules/master-data/products/products.schema.js"
-import { pickedWarehouseId } from "#modules/warehouse/warehouses/warehouses.schema.js"
 import { deliveryNoteStatus } from "#modules/sales/delivery-notes/delivery-notes.schema.js"
-import { approvalList } from "#modules/admin/approvals/approvals.schema.js"
+import { calculationVersion, discountType, expectedGrandTotal, invoiceType, quotationItemInput, quotationStatus } from "#modules/sales/quotations/quotations.schema.js"
+import { pickedWarehouseId } from "#modules/warehouse/warehouses/warehouses.schema.js"
 import { paymentProblems } from "./invoices.rules.js"
 
 const customerId = z.string().regex(/^CUST\d{6,}$/, "Must be a customer id like CUST000001")
@@ -15,7 +15,7 @@ const userId = z.string().regex(/^USER\d{5,}$/, "Must be a user id like USER0000
 // Integer ids: anything above 2^31 − 1 can't exist (and would fail in Prisma, not 404).
 const intId = z.coerce.number().int().positive().max(2147483647)
 
-export const invoiceIdParams = z.object({ id: intId })
+const findText = z.string().trim().min(3, "Type at least 3 characters").max(100)
 
 export const invoiceStatus = z
   .enum(["draft", "prepared", "paymentConfirmed", "creditConfirmed", "finalized", "cancelled", "cancelledAfterPrepared", "cancelledAfterFinalized"])
@@ -26,6 +26,120 @@ export const invoiceStatus = z
   )
 
 export const paymentMethod = z.enum(["cash", "credit", "cheque", "bankTransfer"])
+
+export const invoiceIdParams = z.object({ id: intId })
+
+export const invoiceSerialParams = z.object({ id: intId, serialItemId: intId })
+
+export const listInvoicesQuery = pageQuery.extend({
+  limit: documentListLimit,
+  q: searchText
+    .optional()
+    .describe("Every word (3+ characters) must match part of the invoice or draft number, the quotation number or the customer's code or name"),
+  since: dateOnly.optional().describe("Created on or after this day (UTC), plus every older one still open (drafts): a list's usual window"),
+  status: invoiceStatus.optional(),
+  type: invoiceType.optional().describe("service and warranty: imported old invoices"),
+  customerId: customerId.optional(),
+  quotationId: intId.optional(),
+  cancelRequested: z.stringbool().default(false).describe("Only the invoices whose request to cancel waits for a decision"),
+}).refine(...onlySearchesAbove100)
+
+export const invoiceIdsQuery = z.object({
+  ids: z
+    .string()
+    .regex(/^[1-9]\d*(,[1-9]\d*)*$/, "Comma-separated invoice ids")
+    .transform((text) => [...new Set(text.split(",").map(Number))])
+    .pipe(z.array(z.number().int().max(2147483647)).max(100))
+    .describe("Comma-separated invoice ids, at most 100"),
+})
+
+// Finding the invoice an item was sold on (invoices.service.find.ts).
+export const findInvoicesQuery = z
+  .object({
+    reference: findText
+      .optional()
+      .describe(
+        "Exactly a whole number, any case: a unit's serial, an accessory's serial, a pallet number, or an invoice, " +
+          "quotation, delivery note or sales order number",
+      ),
+    number: findText.optional().describe("Part of any of the numbers `reference` matches"),
+    customer: findText.optional().describe("Part of the customer's name or code, or their phone number in any format (6+ digits)"),
+    product: findText.optional().describe("Part of the name or SKU of a product on the invoice"),
+    from: dateOnly.optional().describe("Finalized on or after this day (company timezone)"),
+    to: dateOnly.optional().describe("Finalized on or before this day (company timezone)"),
+    amount: z
+      .string()
+      .trim()
+      .transform((text) => text.replace(/,/g, ""))
+      .pipe(z.string().regex(/^\d{1,12}(\.\d{1,2})?$/, "Must be an amount like 245000.50"))
+      .optional()
+      .describe("The invoice total exactly, e.g. 245000.50 (commas allowed)"),
+    limit: z.coerce.number().int().min(1).max(50).default(20),
+  })
+  .refine(({ reference, number, customer, product, from, to, amount }) => [reference, number, customer, product, from, to, amount].some(Boolean), {
+    message: "Give at least one detail to search for",
+  })
+  .refine(({ from, to }) => !from || !to || from <= to, { message: "From must be on or before To", path: ["to"] })
+
+// What can change on a draft: payment, notes and the lines. The header comes from the quotation.
+const invoiceFields = z.object({
+  paymentMethod,
+  paymentDetails: z.string().trim().min(1).max(200).nullable().describe("Cheque number and bank, or the bank of a transfer"),
+  dueDate: dateOnly,
+  notes: z.string().trim().min(1).max(2000).nullable(),
+  items: z
+    .array(quotationItemInput)
+    .min(1, "Add at least one product")
+    .max(200)
+    .describe("In display order; on update, replaces every line"),
+  expectedGrandTotal,
+})
+
+// Payment details only go with a cheque or a transfer. An update is checked in the service, against the saved draft.
+function paymentFits(body: { paymentMethod: z.infer<typeof paymentMethod>; paymentDetails: string | null }, ctx: z.RefinementCtx) {
+  for (const [field, message] of Object.entries(paymentProblems("sales", body.paymentMethod, body.paymentDetails))) {
+    ctx.addIssue({ code: "custom", path: [field], message })
+  }
+}
+
+const optionalFields = {
+  paymentDetails: invoiceFields.shape.paymentDetails.default(null),
+  notes: invoiceFields.shape.notes.default(null),
+}
+
+// The customer, sales manager, payment terms and delivery location are copied from the quotation.
+export const createInvoiceBody = invoiceFields
+  .extend({
+    quotationId: intId.describe("A payment- or credit-confirmed quotation without an invoice"),
+    ...optionalFields,
+  })
+  .superRefine(paymentFits)
+
+// With INVOICES.CREATE_DIRECT: the header is sent instead of copied from a quotation.
+export const createDirectInvoiceBody = invoiceFields
+  .extend({
+    ...optionalFields,
+    customerId,
+    salesManagerId: userId.describe("One of GET /invoices/sales-managers"),
+    deliveryLocation: z.string().trim().min(1).max(500).nullable().default(null),
+  })
+  .superRefine(paymentFits)
+
+// Drafts only. From the fields without defaults (see the pitfall in AGENTS.md).
+export const updateInvoiceBody = invoiceFields.partial()
+
+export const scanSerialBody = z.object({
+  code: z.string().trim().min(1).max(100).describe("A unit's serial, one of its accessory serials, or a pallet number"),
+  warehouseId: pickedWarehouseId.describe("The warehouse the worker scans in; all of an invoice's units are scanned in one"),
+  newSerialProductId: z
+    .string()
+    .optional()
+    .describe("Registers `code` as a new serial of this product on the invoice (the worker scanned it twice); only when no unit has it"),
+})
+
+export const cancelInvoiceBody = z.object({ reason: z.string().trim().min(1, "Give a reason").max(500) })
+
+export const setItemPreparerBody = z.object({ userId: userId.describe("One of GET /invoices/item-preparers") })
 
 const party = z.object({ id: z.string(), name: z.string() })
 
@@ -199,128 +313,13 @@ export const invoice = invoiceSummary.extend({
 
 export const invoicePage = pageResult(invoiceSummary)
 
-export const listInvoicesQuery = pageQuery.extend({
-  limit: documentListLimit,
-  q: searchText
-    .optional()
-    .describe("Every word (3+ characters) must match part of the invoice or draft number, the quotation number or the customer's code or name"),
-  since: dateOnly.optional().describe("Created on or after this day (UTC), plus every older one still open (drafts): a list's usual window"),
-  status: invoiceStatus.optional(),
-  type: invoiceType.optional().describe("service and warranty: imported old invoices"),
-  customerId: customerId.optional(),
-  quotationId: intId.optional(),
-  cancelRequested: z.stringbool().default(false).describe("Only the invoices whose request to cancel waits for a decision"),
-}).refine(...onlySearchesAbove100)
-
-export const invoiceIdsQuery = z.object({
-  ids: z
-    .string()
-    .regex(/^[1-9]\d*(,[1-9]\d*)*$/, "Comma-separated invoice ids")
-    .transform((text) => [...new Set(text.split(",").map(Number))])
-    .pipe(z.array(z.number().int().max(2147483647)).max(100))
-    .describe("Comma-separated invoice ids, at most 100"),
-})
-
 export const invoiceSummaryList = z.array(invoiceSummary)
-
-// What can change on a draft: payment, notes and the lines. The header comes from the quotation.
-const invoiceFields = z.object({
-  paymentMethod,
-  paymentDetails: z.string().trim().min(1).max(200).nullable().describe("Cheque number and bank, or the bank of a transfer"),
-  dueDate: dateOnly,
-  notes: z.string().trim().min(1).max(2000).nullable(),
-  items: z
-    .array(quotationItemInput)
-    .min(1, "Add at least one product")
-    .max(200)
-    .describe("In display order; on update, replaces every line"),
-  expectedGrandTotal,
-})
-
-// Payment details only go with a cheque or a transfer. An update is checked in the service, against the saved draft.
-function paymentFits(body: { paymentMethod: z.infer<typeof paymentMethod>; paymentDetails: string | null }, ctx: z.RefinementCtx) {
-  for (const [field, message] of Object.entries(paymentProblems("sales", body.paymentMethod, body.paymentDetails))) {
-    ctx.addIssue({ code: "custom", path: [field], message })
-  }
-}
-
-const optionalFields = {
-  paymentDetails: invoiceFields.shape.paymentDetails.default(null),
-  notes: invoiceFields.shape.notes.default(null),
-}
-
-// The customer, sales manager, payment terms and delivery location are copied from the quotation.
-export const createInvoiceBody = invoiceFields
-  .extend({
-    quotationId: intId.describe("A payment- or credit-confirmed quotation without an invoice"),
-    ...optionalFields,
-  })
-  .superRefine(paymentFits)
-
-// With INVOICES.CREATE_DIRECT: the header is sent instead of copied from a quotation.
-export const createDirectInvoiceBody = invoiceFields
-  .extend({
-    ...optionalFields,
-    customerId,
-    salesManagerId: userId.describe("One of GET /invoices/sales-managers"),
-    deliveryLocation: z.string().trim().min(1).max(500).nullable().default(null),
-  })
-  .superRefine(paymentFits)
-
-// Drafts only. From the fields without defaults (see the pitfall in AGENTS.md).
-export const updateInvoiceBody = invoiceFields.partial()
-
-export const scanSerialBody = z.object({
-  code: z.string().trim().min(1).max(100).describe("A unit's serial, one of its accessory serials, or a pallet number"),
-  warehouseId: pickedWarehouseId.describe("The warehouse the worker scans in; all of an invoice's units are scanned in one"),
-  newSerialProductId: z
-    .string()
-    .optional()
-    .describe("Registers `code` as a new serial of this product on the invoice (the worker scanned it twice); only when no unit has it"),
-})
 
 export const scanSerialResult = z.object({
   added: z.array(z.object({ serialItemId: z.number().int(), serialNumber: z.string(), sku: z.string() })),
   skipped: z.number().int().describe("Units of a scanned pallet that couldn't be added (not on the invoice, line full, …)"),
   isNew: z.boolean().describe("The serial was registered by this scan"),
 })
-
-export const cancelInvoiceBody = z.object({ reason: z.string().trim().min(1, "Give a reason").max(500) })
-
-export const setItemPreparerBody = z.object({ userId: userId.describe("One of GET /invoices/item-preparers") })
-
-export const invoiceSerialParams = z.object({ id: intId, serialItemId: intId })
-
-// ─── Finding the invoice an item was sold on (invoices.service.find.ts) ───
-
-const findText = z.string().trim().min(3, "Type at least 3 characters").max(100)
-
-export const findInvoicesQuery = z
-  .object({
-    reference: findText
-      .optional()
-      .describe(
-        "Exactly a whole number, any case: a unit's serial, an accessory's serial, a pallet number, or an invoice, " +
-          "quotation, delivery note or sales order number",
-      ),
-    number: findText.optional().describe("Part of any of the numbers `reference` matches"),
-    customer: findText.optional().describe("Part of the customer's name or code, or their phone number in any format (6+ digits)"),
-    product: findText.optional().describe("Part of the name or SKU of a product on the invoice"),
-    from: dateOnly.optional().describe("Finalized on or after this day (company timezone)"),
-    to: dateOnly.optional().describe("Finalized on or before this day (company timezone)"),
-    amount: z
-      .string()
-      .trim()
-      .transform((text) => text.replace(/,/g, ""))
-      .pipe(z.string().regex(/^\d{1,12}(\.\d{1,2})?$/, "Must be an amount like 245000.50"))
-      .optional()
-      .describe("The invoice total exactly, e.g. 245000.50 (commas allowed)"),
-    limit: z.coerce.number().int().min(1).max(50).default(20),
-  })
-  .refine(({ reference, number, customer, product, from, to, amount }) => [reference, number, customer, product, from, to, amount].some(Boolean), {
-    message: "Give at least one detail to search for",
-  })
-  .refine(({ from, to }) => !from || !to || from <= to, { message: "From must be on or before To", path: ["to"] })
 
 const foundUnit = z.object({
   id: z.number().int(),

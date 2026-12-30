@@ -53,13 +53,13 @@ afterAll(async () => {
   // Every quotation (and its invoice) has a sales order (Restrict): collect them first, remove them after their
   // documents.
   const orders = await db.salesOrder.findMany({
-    where: { OR: [{ quotation: { customerId } }, { invoices: { some: { customer: { code: { startsWith: `TEST-${stamp}` } } } } }] },
+    where: { OR: [{ quotation: { customer: { code: { startsWith: `TEST-${stamp}` } } } }, { invoices: { some: { customer: { code: { startsWith: `TEST-${stamp}` } } } } }] },
     select: { id: true },
   })
   // Invoices before quotations: an invoice points at its quotation.
   await db.invoice.deleteMany({ where: { customer: { code: { startsWith: `TEST-${stamp}` } } } })
-  await db.quotationItem.deleteMany({ where: { quotation: { customerId } } })
-  await db.quotation.deleteMany({ where: { customerId } })
+  await db.quotationItem.deleteMany({ where: { quotation: { customer: { code: { startsWith: `TEST-${stamp}` } } } } })
+  await db.quotation.deleteMany({ where: { customer: { code: { startsWith: `TEST-${stamp}` } } } })
   await db.salesOrder.deleteMany({ where: { id: { in: orders.map((order) => order.id) } } })
   await restoreSalesManagers()
   await db.customer.deleteMany({ where: { code: { startsWith: `TEST-${stamp}` } } })
@@ -268,6 +268,31 @@ describe("quotations", () => {
     expect(restored.json()).toMatchObject({ isDeleted: false, items: [expect.objectContaining({ quantity: 2 })] })
   })
 
+  it("changes nothing on a deleted quotation until it's restored, or by the request that restores it", async () => {
+    const items = [{ productId, quantity: 1 }]
+    const deleted = (await create(user, { customerId, items })).json().id as number
+    const remove = () => app.inject({ method: "DELETE", url: `/api/v1/quotations/${deleted}`, headers: { cookie: user.cookie } })
+    expect((await remove()).statusCode).toBe(204)
+    for (const change of [{ notes: "x" }, { items }, { status: "paymentConfirmed" }, { status: "cancelled", cancelReason: "x" }]) {
+      const res = await patch(user, deleted, change)
+      expect(res.statusCode).toBe(409)
+      expect(res.json().error.code).toBe("QUOTATION_DELETED")
+    }
+    expect(await db.quotation.findUniqueOrThrow({ where: { id: deleted } })).toMatchObject({ status: "active", notes: null, isDeleted: true })
+    expect((await remove()).statusCode).toBe(204) // deleting it again is harmless
+
+    const restored = await patch(user, deleted, { isDeleted: false, notes: "Wanted after all", items: [{ productId, quantity: 3 }] })
+    expect(restored.json()).toMatchObject({ isDeleted: false, notes: "Wanted after all", items: [expect.objectContaining({ quantity: 3 })] })
+  })
+
+  // Each change waits for the quotation's lock on a connection of its own: a check that needed one more would find none.
+  it("takes more changes at once than the database has connections", async () => {
+    const { id: busy } = (await create(user, { customerId, items: [{ productId, quantity: 1 }] })).json()
+    const other = await db.customer.create({ data: { code: `TEST-${stamp}-B`, type: "B2B", name: "Test Customer B", country: "LKA" } })
+    const changes = await Promise.all(Array.from({ length: 20 }, () => patch(user, busy, { customerId: other.id, salesManagerId: seller.id })))
+    expect(changes.map((res) => res.statusCode)).toEqual(changes.map(() => 200))
+  })
+
   it("is for a sale only: service and warranty fields are not taken", async () => {
     const delivery = { deliveryLocation: "Colombo warehouse" }
     // A service quotation used to have a charge and no lines: now it has no lines, so it is refused.
@@ -387,6 +412,35 @@ describe("a create sent twice with one Idempotency-Key", () => {
     expect([a.statusCode, b.statusCode]).toEqual([201, 201])
     expect(a.json().id).toBe(b.json().id)
     expect(await db.quotation.count({ where: { requestKey: { in: [key, together] } } })).toBe(2)
+  })
+
+  it("answers a retry with the saved quotation, whatever has changed since", async () => {
+    const customer = await db.customer.create({ data: { code: `TEST-${stamp}-R`, type: "B2B", name: "Test Customer R", country: "LKA" } })
+    const product = await db.product.findUniqueOrThrow({ where: { id: productId }, select: { categoryId: true } })
+    const { id: soldProductId } = await db.product.create({
+      data: { sku: `TEST-${stamp}-R`, title, categoryId: product.categoryId, warrantyMonths: 12, trackingType: "quantity", price: 1000, cost: 700 },
+    })
+    const payload = { salesManagerId: seller.id, customerId: customer.id, items: [{ productId: soldProductId, quantity: 1 }] }
+    const { grandTotal } = (await create(seller, payload)).json()
+    const key = crypto.randomUUID()
+    const sendOnce = () =>
+      app.inject({
+        method: "POST",
+        url: "/api/v1/quotations",
+        headers: { cookie: seller.cookie, "idempotency-key": key },
+        payload: { ...payload, expectedGrandTotal: grandTotal },
+      })
+    const first = await sendOnce()
+    expect(first.statusCode).toBe(201)
+
+    await db.product.update({ where: { id: soldProductId }, data: { price: 2000 } })
+    const afterPriceChange = await sendOnce()
+    await db.customer.update({ where: { id: customer.id }, data: { isDeleted: true } })
+    const afterCustomerDeleted = await sendOnce()
+    expect([afterPriceChange, afterCustomerDeleted].map((res) => [res.statusCode, res.json().id])).toEqual([
+      [201, first.json().id],
+      [201, first.json().id],
+    ])
   })
 
   it("refuses a key that isn't a UUID", async () => {

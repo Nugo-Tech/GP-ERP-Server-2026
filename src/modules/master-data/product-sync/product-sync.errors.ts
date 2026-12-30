@@ -42,9 +42,6 @@ export class ContentfulOffError extends AppError {
   }
 }
 
-/** An error's message, cut to fit `ProductSync.error`. */
-export const errorMessage = (err: unknown) => (err instanceof Error ? err.message : String(err)).slice(0, 2000)
-
 export class ContentfulRefusedError extends AppError {
   constructor(status: number, contentfulMessage: string) {
     super(502, "CONTENTFUL_REFUSED", `Contentful refused the request (${status}): ${contentfulMessage} Check the CONTENTFUL_* settings in the server's .env.`)

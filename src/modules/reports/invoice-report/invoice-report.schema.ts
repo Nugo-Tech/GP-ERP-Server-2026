@@ -6,6 +6,8 @@ import { invoiceStatus, paymentMethod } from "#modules/sales/invoices/invoices.s
 export const MAX_DAYS = 366
 export const MAX_ROWS = 20_000
 
+const amountFilter = z.string().regex(/^\d{1,12}(\.\d{1,2})?$/, "Enter an amount like 10000 or 10000.50")
+
 export const invoiceType = z.enum(["sales", "service", "warranty"])
 
 export const reportStatus = z.enum([...invoiceStatus.options, "all"])
@@ -27,16 +29,8 @@ export const invoiceReportQuery = z.object({
   status: reportStatus
     .optional()
     .describe("Only invoices in this status (all: every status); finalized when left out. Dated by finalizedAt, or createdAt if never finalized"),
-  minAmount: z
-    .string()
-    .regex(/^\d{1,12}(\.\d{1,2})?$/, "Enter an amount like 10000 or 10000.50")
-    .optional()
-    .describe("Only where the invoice's total is at least this (stored amount, compared by the database)"),
-  maxAmount: z
-    .string()
-    .regex(/^\d{1,12}(\.\d{1,2})?$/, "Enter an amount like 10000 or 10000.50")
-    .optional()
-    .describe("Only where the invoice's total is at most this"),
+  minAmount: amountFilter.optional().describe("Only where the invoice's total is at least this (stored amount, compared by the database)"),
+  maxAmount: amountFilter.optional().describe("Only where the invoice's total is at most this"),
 })
 
 const amounts = { subtotal: money, discount: money, vat: money, total: money }

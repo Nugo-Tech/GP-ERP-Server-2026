@@ -9,7 +9,7 @@ const moneyFormat = "#,##0.00"
 
 type Column = Partial<ExcelJS.Column> & { money?: boolean }
 
-const columns: Column[] = [
+const itemColumns: Column[] = [
   { header: "Invoice No", key: "number", width: 18 },
   { header: "Invoice Date", key: "date", width: 12 },
   { header: "Sales Person", key: "salesPerson", width: 20 },
@@ -49,6 +49,20 @@ const creditedColumns: Column[] = [
 
 const creditNoteTypes = { goodsReturn: "Goods returned", amountOnly: "Amount only" } as const
 
+/** A percentage as text ("10%"), a fixed discount as an amount. */
+function discountCell({ discountType, discountValue }: { discountType: string; discountValue: Prisma.Decimal }) {
+  if (discountType === "percentage") return `${discountValue.toString()}%`
+  if (discountType === "fixed") return discountValue.toNumber()
+  return ""
+}
+
+function addSheet(book: ExcelJS.Workbook, name: string, columns: Column[]) {
+  const worksheet = book.addWorksheet(name, { views: [{ state: "frozen", ySplit: 1 }] })
+  worksheet.columns = columns.map(({ money, ...column }) => (money ? { ...column, style: { numFmt: moneyFormat } } : column))
+  worksheet.getRow(1).font = { bold: true }
+  return worksheet
+}
+
 export async function itemReportExcel(query: ItemReportQuery) {
   const [lines, report, { timezone }] = await Promise.all([itemReportDetails(query), itemReport(query), getSettings()])
   const day = new Intl.DateTimeFormat("en-CA", { timeZone: timezone, dateStyle: "short" })
@@ -56,9 +70,9 @@ export async function itemReportExcel(query: ItemReportQuery) {
 
   const { Workbook } = (await import("exceljs")).default
   const book = new Workbook()
-  const sheet = newSheet(book, "Items", columns)
+  const itemSheet = addSheet(book, "Items", itemColumns)
   for (const line of lines) {
-    sheet.addRow({
+    itemSheet.addRow({
       number: line.invoice.invoiceNumber ?? "",
       date: line.invoice.finalizedAt ? day.format(line.invoice.finalizedAt) : "",
       salesPerson: line.invoice.salesManager.name,
@@ -70,12 +84,7 @@ export async function itemReportExcel(query: ItemReportQuery) {
       unitCost: amount(line.unitCost),
       unitPrice: amount(line.unitPrice),
       quantity: line.quantity.toNumber(),
-      discount:
-        line.discountType === "percentage"
-          ? `${line.discountValue.toString()}%`
-          : line.discountType === "fixed"
-            ? amount(line.discountValue)
-            : "",
+      discount: discountCell(line),
       discountAmount: amount(line.discountAmount),
       subtotal: amount(line.subtotal),
       taxAmount: amount(line.taxAmount),
@@ -83,8 +92,8 @@ export async function itemReportExcel(query: ItemReportQuery) {
     })
   }
   const { rows: credited, totals: creditTotals } = report.creditNotes
-  const totalRow = (to: ExcelJS.Worksheet, number: string, sums: typeof report.net) => {
-    to.addRow({
+  const addTotalRow = (worksheet: ExcelJS.Worksheet, number: string, sums: typeof report.net) => {
+    worksheet.addRow({
       number,
       quantity: sums.quantity.toNumber(),
       discountAmount: amount(sums.discount),
@@ -93,11 +102,11 @@ export async function itemReportExcel(query: ItemReportQuery) {
       lineTotal: amount(sums.total),
     }).font = { bold: true }
   }
-  totalRow(sheet, `Total: ${report.totals.lines} lines`, report.totals)
-  totalRow(sheet, `Less: ${creditTotals.lines} credit note lines`, creditTotals)
-  totalRow(sheet, "Net sales", report.net)
+  addTotalRow(itemSheet, `Total: ${report.totals.lines} lines`, report.totals)
+  addTotalRow(itemSheet, `Less: ${creditTotals.lines} credit note lines`, creditTotals)
+  addTotalRow(itemSheet, "Net sales", report.net)
 
-  const creditSheet = newSheet(book, "Credit notes", creditedColumns)
+  const creditSheet = addSheet(book, "Credit notes", creditedColumns)
   for (const line of credited) {
     creditSheet.addRow({
       number: line.creditNoteNumber,
@@ -118,14 +127,7 @@ export async function itemReportExcel(query: ItemReportQuery) {
       lineTotal: amount(line.lineTotal),
     })
   }
-  totalRow(creditSheet, `Total: ${creditTotals.lines} lines`, creditTotals)
+  addTotalRow(creditSheet, `Total: ${creditTotals.lines} lines`, creditTotals)
 
   return Buffer.from(await book.xlsx.writeBuffer())
-}
-
-function newSheet(book: ExcelJS.Workbook, name: string, columns: Column[]) {
-  const sheet = book.addWorksheet(name, { views: [{ state: "frozen", ySplit: 1 }] })
-  sheet.columns = columns.map(({ money, ...column }) => (money ? { ...column, style: { numFmt: moneyFormat } } : column))
-  sheet.getRow(1).font = { bold: true }
-  return sheet
 }

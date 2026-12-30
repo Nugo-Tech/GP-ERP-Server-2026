@@ -6,9 +6,11 @@ import { pageQuery, pageResult, documentListLimit, onlySearchesAbove100, searchT
 const customerId = z.string().regex(/^CUST\d{6,}$/, "Must be a customer id like CUST000001")
 const productId = z.string().regex(/^PROD\d{6,}$/, "Must be a product id like PROD000001")
 const userId = z.string().regex(/^USER\d{5,}$/, "Must be a user id like USER00001")
+const amount = money.refine((value) => value.gte(0), "Must be 0 or more")
 
-// The id column is a Postgres integer, so anything above 2^31 − 1 can't exist (and would fail in Prisma, not 404).
-export const quotationIdParams = z.object({ id: z.coerce.number().int().positive().max(2147483647) })
+// A link to an invoice or a unit sold before (repair received notes, troubleshoots): the server copies its number
+// (quotations.service.references.ts).
+export const referenceLink = (what: string) => z.number().int().positive().max(2147483647).nullable().describe(what)
 
 export const quotationStatus = z
   .enum([
@@ -43,7 +45,104 @@ export const discountType = z
   .enum(["none", "percentage", "fixed"])
   .describe("percentage = discountValue % of the line subtotal; fixed = discountValue off the whole line, not per unit")
 
+// The id column is a Postgres integer, so anything above 2^31 − 1 can't exist (and would fail in Prisma, not 404).
+export const quotationIdParams = z.object({ id: z.coerce.number().int().positive().max(2147483647) })
+
+export const listQuotationsQuery = pageQuery.extend({
+  limit: documentListLimit,
+  q: searchText
+    .optional().describe("Every word (3+ characters) must match part of the quotation number or the customer's code or name"),
+  since: dateOnly.optional().describe("Created on or after this day (UTC), plus every older one still open (active, or confirmed and not invoiced): a list's usual window"),
+  customerId: customerId.optional(),
+  salesManagerId: userId.optional(),
+  status: quotationStatus.optional(),
+  from: dateOnly.optional().describe("Quotation date on or after this day"),
+  to: dateOnly.optional().describe("Quotation date on or before this day"),
+  includeDeleted: z.stringbool().default(false).describe("Include deleted quotations"),
+}).refine(...onlySearchesAbove100)
+
+export const quotationIdsQuery = z.object({
+  ids: z
+    .string()
+    .regex(/^[1-9]\d*(,[1-9]\d*)*$/, "Comma-separated quotation ids")
+    .transform((text) => [...new Set(text.split(",").map(Number))])
+    .pipe(z.array(z.number().int().max(2147483647)).max(100))
+    .describe("Comma-separated quotation ids, at most 100"),
+})
+
+// What a client sends for a line. unitCost, taxRate and the amounts are always set by the server. Invoice lines too.
+export const quotationItemInput = z
+  .object({
+    productId,
+    description: z.string().trim().min(1).max(500).optional().describe("Defaults to the product title"),
+    quantity: quantityInput,
+    unitPrice: amount.optional().describe("Defaults to the product price"),
+    discountType: discountType.default("none"),
+    discountValue: amount.prefault(0),
+  })
+  .superRefine(({ discountType, discountValue }, ctx) => {
+    if (discountType === "none" && !discountValue.isZero()) {
+      ctx.addIssue({ code: "custom", path: ["discountValue"], message: "Must be 0 when discountType is none" })
+    }
+    if (discountType === "percentage" && discountValue.gt(100)) {
+      ctx.addIssue({ code: "custom", path: ["discountValue"], message: "A percentage can't be more than 100" })
+    }
+  })
+
+// Totals, status and the audit columns aren't here: zod drops them from a request.
+const quotationFields = z.object({
+  customerId,
+  salesManagerId: userId.describe("One of GET /quotations/sales-managers"),
+  quotationDate: dateOnly,
+  validUntil: dateOnly.nullable(),
+  notes: z.string().trim().min(1).max(2000).nullable(),
+  terms: z.string().trim().min(1).max(5000).nullable(),
+  deliveryLocation: z.string().trim().min(1).max(500).nullable().describe("Where to deliver, typed by the user"),
+  isPreOrdered: z.boolean(),
+  items: z
+    .array(quotationItemInput)
+    .min(1, "Add at least one product")
+    .max(200)
+    .describe("In display order; on update, replaces every line"),
+})
+
+// Not saved: a check that the figures the form showed are the server's (#money/cents.ts checkExpectedTotal).
+export const expectedGrandTotal = money
+  .optional()
+  .describe("The grand total the form showed. If the server's differs, nothing is saved: 409 TOTALS_CHANGED with its figures")
+
+export const createQuotationBody = quotationFields
+  .extend({
+    quotationDate: dateOnly.optional().describe("Defaults to today in the company timezone"),
+    validUntil: quotationFields.shape.validUntil.default(null),
+    notes: quotationFields.shape.notes.default(null),
+    terms: quotationFields.shape.terms.default(null),
+    deliveryLocation: quotationFields.shape.deliveryLocation.default(null),
+    isPreOrdered: quotationFields.shape.isPreOrdered.default(false),
+    expectedGrandTotal,
+  })
+
+// From the fields without defaults (see the pitfall in AGENTS.md).
+export const updateQuotationBody = quotationFields
+  .extend({
+    status: settableStatus.describe("active, cancelled, creditConfirmed or paymentConfirmed"),
+    cancelReason: z
+      .string()
+      .trim()
+      .min(1, "Give a reason")
+      .max(500)
+      .describe("Required with status cancelled when the quotation isn't cancelled yet; not allowed otherwise"),
+    isDeleted: z.boolean().describe("true = deleted: hidden from lists by default"),
+    expectedGrandTotal,
+  })
+  .partial()
+
 const party = z.object({ id: z.string(), name: z.string() })
+
+export const calculationVersion = z
+  .number()
+  .int()
+  .describe("How its amounts were worked out: 1 = each line's VAT rounded on its own (older), 2 = docs/decisions/document-amounts.md")
 
 export const quotationItem = z.object({
   id: z.number().int(),
@@ -67,11 +166,6 @@ export const quotationItem = z.object({
 })
 
 // A list row: the quotation without its lines.
-export const calculationVersion = z
-  .number()
-  .int()
-  .describe("How its amounts were worked out: 1 = each line's VAT rounded on its own (older), 2 = docs/decisions/document-amounts.md")
-
 export const quotationSummary = z.object({
   id: z.number().int(),
   quotationNumber: z.string().describe("GPQ-0000001: set by the database, shown wherever the quotation is named"),
@@ -125,102 +219,7 @@ export const quotation = quotationSummary.extend({ customer: documentCustomer, i
 
 export const quotationPage = pageResult(quotationSummary)
 
-export const listQuotationsQuery = pageQuery.extend({
-  limit: documentListLimit,
-  q: searchText
-    .optional().describe("Every word (3+ characters) must match part of the quotation number or the customer's code or name"),
-  since: dateOnly.optional().describe("Created on or after this day (UTC), plus every older one still open (active, or confirmed and not invoiced): a list's usual window"),
-  customerId: customerId.optional(),
-  salesManagerId: userId.optional(),
-  status: quotationStatus.optional(),
-  from: dateOnly.optional().describe("Quotation date on or after this day"),
-  to: dateOnly.optional().describe("Quotation date on or before this day"),
-  includeDeleted: z.stringbool().default(false).describe("Include deleted quotations"),
-}).refine(...onlySearchesAbove100)
-
-export const quotationIdsQuery = z.object({
-  ids: z
-    .string()
-    .regex(/^[1-9]\d*(,[1-9]\d*)*$/, "Comma-separated quotation ids")
-    .transform((text) => [...new Set(text.split(",").map(Number))])
-    .pipe(z.array(z.number().int().max(2147483647)).max(100))
-    .describe("Comma-separated quotation ids, at most 100"),
-})
-
 export const quotationSummaryList = z.array(quotationSummary)
-
-const amount = money.refine((value) => value.gte(0), "Must be 0 or more")
-
-// What a client sends for a line. unitCost, taxRate and the amounts are always set by the server. Invoice lines too.
-export const quotationItemInput = z
-  .object({
-    productId,
-    description: z.string().trim().min(1).max(500).optional().describe("Defaults to the product title"),
-    quantity: quantityInput,
-    unitPrice: amount.optional().describe("Defaults to the product price"),
-    discountType: discountType.default("none"),
-    discountValue: amount.prefault(0),
-  })
-  .superRefine(({ discountType, discountValue }, ctx) => {
-    if (discountType === "none" && !discountValue.isZero()) {
-      ctx.addIssue({ code: "custom", path: ["discountValue"], message: "Must be 0 when discountType is none" })
-    }
-    if (discountType === "percentage" && discountValue.gt(100)) {
-      ctx.addIssue({ code: "custom", path: ["discountValue"], message: "A percentage can't be more than 100" })
-    }
-  })
-
-// A link to an invoice or a unit sold before (repair received notes, troubleshoots): the server copies its number
-// (quotations.service.references.ts).
-export const referenceLink = (what: string) => z.number().int().positive().max(2147483647).nullable().describe(what)
-
-// Totals, status and the audit columns aren't here: zod drops them from a request.
-const quotationFields = z.object({
-  customerId,
-  salesManagerId: userId.describe("One of GET /quotations/sales-managers"),
-  quotationDate: dateOnly,
-  validUntil: dateOnly.nullable(),
-  notes: z.string().trim().min(1).max(2000).nullable(),
-  terms: z.string().trim().min(1).max(5000).nullable(),
-  deliveryLocation: z.string().trim().min(1).max(500).nullable().describe("Where to deliver, typed by the user"),
-  isPreOrdered: z.boolean(),
-  items: z
-    .array(quotationItemInput)
-    .min(1, "Add at least one product")
-    .max(200)
-    .describe("In display order; on update, replaces every line"),
-})
-
-// Not saved: a check that the figures the form showed are the server's (#money/cents.ts checkExpectedTotal).
-export const expectedGrandTotal = money
-  .optional()
-  .describe("The grand total the form showed. If the server's differs, nothing is saved: 409 TOTALS_CHANGED with its figures")
-
-export const createQuotationBody = quotationFields
-  .extend({
-    quotationDate: dateOnly.optional().describe("Defaults to today in the company timezone"),
-    validUntil: quotationFields.shape.validUntil.default(null),
-    notes: quotationFields.shape.notes.default(null),
-    terms: quotationFields.shape.terms.default(null),
-    deliveryLocation: quotationFields.shape.deliveryLocation.default(null),
-    isPreOrdered: quotationFields.shape.isPreOrdered.default(false),
-    expectedGrandTotal,
-  })
-
-// From the fields without defaults (see the pitfall in AGENTS.md).
-export const updateQuotationBody = quotationFields
-  .extend({
-    status: settableStatus.describe("active, cancelled, creditConfirmed or paymentConfirmed"),
-    cancelReason: z
-      .string()
-      .trim()
-      .min(1, "Give a reason")
-      .max(500)
-      .describe("Required with status cancelled when the quotation isn't cancelled yet; not allowed otherwise"),
-    isDeleted: z.boolean().describe("true = deleted: hidden from lists by default"),
-    expectedGrandTotal,
-  })
-  .partial()
 
 export type ListQuotationsQuery = z.infer<typeof listQuotationsQuery>
 export type CreateQuotationBody = z.infer<typeof createQuotationBody>

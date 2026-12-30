@@ -3,6 +3,7 @@ import { db } from "#core/db.js"
 import { BadRequestError, NotFoundError } from "#http/errors.js"
 import { paginate, searchWords } from "#http/pagination.js"
 import { documentMadeWith } from "#http/requestKey.js"
+import type { LineAmounts } from "#money/lineAmounts.js"
 import type { Actor } from "#security/auth.plugin.js"
 import type { PermissionKey } from "#security/permissions.js"
 import { getSettings, today } from "#modules/admin/settings/settings.service.js"
@@ -18,10 +19,11 @@ import { WarrantyInvoiceExistsError } from "#modules/after-sales/warranty-invoic
 import { changesFee } from "#modules/after-sales/warranty-invoices/warranty-invoices.rules.js"
 import {
   assertFeeAllowed,
+  claimSummarySelect,
   customerFor,
-  liveInvoiceOf,
+  findLiveInvoice,
   lockClaim,
-  recordClaim,
+  recordClaimStep,
   type Claim,
   type Tx,
 } from "#modules/after-sales/warranty-invoices/warranty-invoices.service.claims.js"
@@ -44,19 +46,9 @@ import type {
 
 const person = { select: { id: true, name: true } } as const
 
-const claimSummary = {
-  id: true,
-  troubleshootNumber: true,
-  status: true,
-  isNonGp: true,
-  customerName: true,
-  serialNumber: true,
-  model: true,
-} satisfies Prisma.TroubleshootSelect
-
 const summaryInclude = {
   customer: { select: { id: true, code: true, name: true } },
-  warrantyClaim: { select: claimSummary },
+  warrantyClaim: { select: claimSummarySelect },
   confirmedBy: person,
   creator: person,
 } satisfies Prisma.QuotationInclude
@@ -85,7 +77,7 @@ const detailInclude = {
     orderBy: { lineNo: "asc" },
     include: { product: { select: { sku: true, description: true, imageUrl: true } } },
   },
-  warrantyClaim: { select: { ...claimSummary, fee: true, oldInvoiceNumber: true, oldInvoice: { select: { finalizedAt: true } } } },
+  warrantyClaim: { select: { ...claimSummarySelect, fee: true, oldInvoiceNumber: true, oldInvoice: { select: { finalizedAt: true } } } },
   canceller: person,
   invoices: {
     where: { isDeleted: false },
@@ -93,6 +85,40 @@ const detailInclude = {
     select: { id: true, draftNumber: true, invoiceNumber: true, status: true },
   },
 } satisfies Prisma.QuotationInclude
+
+/** Locks the quotation's claim (null when an imported one names none), then the quotation. 404 for any other quotation. */
+async function lockClaimAndQuotation(tx: Tx, id: number) {
+  const found = await tx.quotation.findUnique({ where: { id }, select: { type: true, warrantyClaimId: true, isDeleted: true } })
+  if (!found || found.isDeleted || found.type !== "warranty") throw new NotFoundError("Warranty quotation", String(id))
+  const claim = found.warrantyClaimId === null ? null : await lockClaim(tx, found.warrantyClaimId)
+  await tx.$executeRaw`SELECT 1 FROM "Quotation" WHERE id = ${id} FOR UPDATE`
+  const quotation = await tx.quotation.findUniqueOrThrow({
+    where: { id },
+    select: { status: true, quotationNumber: true, quotationDate: true, validUntil: true, serviceCharge: true, serviceTaxRate: true, grandTotal: true },
+  })
+  return { claim, quotation }
+}
+
+/** The quotation's claim: 409 QUOTATION_WITHOUT_DOCUMENT when an imported one names none. */
+function requireClaim(claim: Claim | null, quotation: { quotationNumber: string }): Claim {
+  if (claim === null) throw new QuotationWithoutDocumentError(quotation.quotationNumber, "warranty claim")
+  return claim
+}
+
+/** One line per replacement product, as its invoice has it (replacementLine), with the product's price as the list price. */
+async function quotedLines(tx: Tx, lines: readonly QuotedReplacementInput[], vatRate: number) {
+  const products = await tx.product.findMany({
+    where: { id: { in: lines.map((line) => line.productId) }, isDeleted: false },
+    select: { id: true, sku: true, title: true, cost: true, price: true, soldInFractions: true },
+  })
+  const taxRate = new Prisma.Decimal(vatRate)
+  return lines.map((line, index) => {
+    const lineNo = index + 1
+    const product = products.find(({ id }) => id === line.productId)
+    if (!product) throw new BadRequestError(`Line ${lineNo}: product ${line.productId} doesn't exist or is deleted`, { fields: { lines: "Not a product" } })
+    return { ...replacementLine(product, lineNo, line.quantity, taxRate), listPrice: product.price }
+  })
+}
 
 export function listWarrantyQuotations({ q, since, status, ...page }: ListWarrantyQuotationsQuery) {
   const where: Prisma.QuotationWhereInput = {
@@ -151,17 +177,17 @@ export async function createWarrantyQuotation(
   const day = quotationDate ?? today(settings.timezone)
   assertValidUntil(day, data.validUntil)
   const { id } = await db.$transaction(async (tx) => {
-    const made = await documentMadeWith(tx, "Quotation", requestKey)
-    if (made) return { id: made }
+    const existingId = await documentMadeWith(tx, "Quotation", requestKey)
+    if (existingId) return { id: existingId }
     const claim = await lockClaim(tx, troubleshootId)
     if (!allows("createInvoice", claim.status)) throw new TroubleshootStatusError(claim.troubleshootNumber, claim.status, "quoted")
     assertFeeAllowed(changesFee(fee, claim.fee, addVat, true), "WARRANTY_QUOTATIONS.CHANGE_FEE", granted)
     await assertNoOpenQuotation(tx, { warrantyClaimId: troubleshootId }, claim.troubleshootNumber, "edit or cancel it instead")
-    const invoice = await liveInvoiceOf(tx, troubleshootId)
-    if (invoice) throw new WarrantyInvoiceExistsError(claim.troubleshootNumber, invoice.invoiceNumber ?? invoice.draftNumber)
-    const billed = await customerFor(claim, customerId)
+    const liveInvoice = await findLiveInvoice(tx, troubleshootId)
+    if (liveInvoice) throw new WarrantyInvoiceExistsError(claim.troubleshootNumber, liveInvoice.invoiceNumber ?? liveInvoice.draftNumber)
+    const recipientId = await customerFor(tx, claim, customerId)
 
-    const built = await quotedLines(tx, lines, settings.vatRate)
+    const newLines = await quotedLines(tx, lines, settings.vatRate)
     const quotation = await tx.quotation.create({
       data: {
         ...data,
@@ -169,16 +195,16 @@ export async function createWarrantyQuotation(
         requestKey,
         type: "warranty",
         warrantyClaimId: troubleshootId,
-        customerId: billed,
+        customerId: recipientId,
         salesManagerId: actor.id, // as on the warranty invoice: who makes it
         quotationDate: day,
-        ...feePricing(built, fee === undefined ? claim.fee : fee, addVat, settings.vatRate),
+        ...feePricing(newLines, fee === undefined ? claim.fee : fee, addVat, settings.vatRate),
         branchId: actor.branchId,
         createdBy: actor.id,
       },
     })
-    await tx.quotationItem.createMany({ data: built.map((line) => ({ ...line, quotationId: quotation.id, createdBy: actor.id })) })
-    await recordClaim(tx, claim, "quotationCreated", claim.status, actor, quotation.quotationNumber)
+    await tx.quotationItem.createMany({ data: newLines.map((line) => ({ ...line, quotationId: quotation.id, createdBy: actor.id })) })
+    await recordClaimStep(tx, claim, "quotationCreated", claim.status, actor, quotation.quotationNumber)
     return quotation
   })
   return getWarrantyQuotation(id)
@@ -196,29 +222,30 @@ export async function updateWarrantyQuotation(
 ) {
   const { vatRate } = await getSettings()
   await db.$transaction(async (tx) => {
-    const { claim: locked, quotation } = await lockQuotation(tx, id)
+    const { claim: lockedClaim, quotation } = await lockClaimAndQuotation(tx, id)
     assertQuotationStatus(quotation, "edit", "edited")
-    const claim = requireClaim(locked, quotation)
+    const claim = requireClaim(lockedClaim, quotation)
     // A fee priced with a 0 rate had no VAT added; without a fee, VAT would be added to one added now.
     const hadVat = !quotation.serviceTaxRate?.isZero()
     assertFeeAllowed(changesFee(fee, quotation.serviceCharge, addVat, hadVat), "WARRANTY_QUOTATIONS.CHANGE_FEE", granted)
     assertValidUntil(data.quotationDate ?? quotation.quotationDate, data.validUntil === undefined ? quotation.validUntil : data.validUntil)
-    const billed = customerId === undefined ? {} : { customerId: await customerFor(claim, customerId) }
+    const recipient = customerId === undefined ? {} : { customerId: await customerFor(tx, claim, customerId) }
 
     const modified = { modifiedBy: actor.id, modifiedAt: new Date() }
     let pricing = {}
     if (lines !== undefined || fee !== undefined || addVat !== undefined) {
-      let built: Parameters<typeof feePricing>[0]
-      if (lines === undefined) built = await tx.quotationItem.findMany({ where: { quotationId: id, isDeleted: false } })
-      else {
-        const replaced = await quotedLines(tx, lines, vatRate)
+      let quotationLines: LineAmounts[]
+      if (lines === undefined) {
+        quotationLines = await tx.quotationItem.findMany({ where: { quotationId: id, isDeleted: false } })
+      } else {
+        const newLines = await quotedLines(tx, lines, vatRate)
         await tx.quotationItem.updateMany({ where: { quotationId: id, isDeleted: false }, data: { isDeleted: true, ...modified } })
-        await tx.quotationItem.createMany({ data: replaced.map((line) => ({ ...line, quotationId: id, createdBy: actor.id })) })
-        built = replaced
+        await tx.quotationItem.createMany({ data: newLines.map((line) => ({ ...line, quotationId: id, createdBy: actor.id })) })
+        quotationLines = newLines
       }
-      pricing = feePricing(built, fee === undefined ? quotation.serviceCharge : fee, addVat ?? hadVat, vatRate)
+      pricing = feePricing(quotationLines, fee === undefined ? quotation.serviceCharge : fee, addVat ?? hadVat, vatRate)
     }
-    await tx.quotation.update({ where: { id }, data: { ...data, ...billed, ...pricing, ...modified } })
+    await tx.quotation.update({ where: { id }, data: { ...data, ...recipient, ...pricing, ...modified } })
   })
   return getWarrantyQuotation(id)
 }
@@ -226,9 +253,9 @@ export async function updateWarrantyQuotation(
 /** The customer paid the fee, or was given credit for it. A 0.00 one has nothing to confirm (409 CONFIRMATION_MISMATCH). */
 export async function confirmWarrantyQuotation(id: number, kind: "payment" | "credit", actor: Actor) {
   await db.$transaction(async (tx) => {
-    const { claim: locked, quotation } = await lockQuotation(tx, id)
+    const { claim: lockedClaim, quotation } = await lockClaimAndQuotation(tx, id)
     assertQuotationStatus(quotation, "confirm", `${kind} confirmed`)
-    const claim = requireClaim(locked, quotation)
+    const claim = requireClaim(lockedClaim, quotation)
     if (quotation.grandTotal.isZero()) throw new ConfirmationMismatchError("It is 0.00, so there's nothing to pay: make its invoice")
 
     const now = new Date()
@@ -237,7 +264,7 @@ export async function confirmWarrantyQuotation(id: number, kind: "payment" | "cr
       data: { status: `${kind}Confirmed`, confirmedById: actor.id, confirmedAt: now, modifiedBy: actor.id, modifiedAt: now },
     })
     const action = kind === "payment" ? "quotationPaymentConfirmed" : "quotationCreditConfirmed"
-    await recordClaim(tx, claim, action, claim.status, actor, quotation.quotationNumber)
+    await recordClaimStep(tx, claim, action, claim.status, actor, quotation.quotationNumber)
   })
   return getWarrantyQuotation(id)
 }
@@ -245,13 +272,13 @@ export async function confirmWarrantyQuotation(id: number, kind: "payment" | "cr
 /** A confirmed quotation back to active, so it can be edited. */
 export async function undoWarrantyQuotationConfirmation(id: number, actor: Actor) {
   await db.$transaction(async (tx) => {
-    const { claim, quotation } = await lockQuotation(tx, id)
+    const { claim, quotation } = await lockClaimAndQuotation(tx, id)
     assertQuotationStatus(quotation, "undoConfirmation", "undone")
     await tx.quotation.update({
       where: { id },
       data: { status: "active", confirmedById: null, confirmedAt: null, modifiedBy: actor.id, modifiedAt: new Date() },
     })
-    if (claim) await recordClaim(tx, claim, "quotationConfirmationUndone", claim.status, actor, quotation.quotationNumber)
+    if (claim) await recordClaimStep(tx, claim, "quotationConfirmationUndone", claim.status, actor, quotation.quotationNumber)
   })
   return getWarrantyQuotation(id)
 }
@@ -262,7 +289,7 @@ export async function undoWarrantyQuotationConfirmation(id: number, actor: Actor
  */
 export async function cancelWarrantyQuotation(id: number, reason: string, actor: Actor) {
   await db.$transaction(async (tx) => {
-    const { claim, quotation } = await lockQuotation(tx, id)
+    const { claim, quotation } = await lockClaimAndQuotation(tx, id)
     assertQuotationStatus(quotation, "cancel", "cancelled")
     if (quotation.status === "invoiceCreated") await assertInvoicesCancelled(tx, id)
     const now = new Date()
@@ -277,42 +304,7 @@ export async function cancelWarrantyQuotation(id: number, reason: string, actor:
         modifiedAt: now,
       },
     })
-    if (claim) await recordClaim(tx, claim, "quotationCancelled", claim.status, actor, reason)
+    if (claim) await recordClaimStep(tx, claim, "quotationCancelled", claim.status, actor, reason)
   })
   return getWarrantyQuotation(id)
-}
-
-// ─── Helpers ───
-
-/** Locks the quotation's claim (null when an imported one names none), then the quotation. 404 for any other quotation. */
-async function lockQuotation(tx: Tx, id: number) {
-  const found = await tx.quotation.findUnique({ where: { id }, select: { type: true, warrantyClaimId: true, isDeleted: true } })
-  if (!found || found.isDeleted || found.type !== "warranty") throw new NotFoundError("Warranty quotation", String(id))
-  const claim = found.warrantyClaimId === null ? null : await lockClaim(tx, found.warrantyClaimId)
-  await tx.$executeRaw`SELECT 1 FROM "Quotation" WHERE id = ${id} FOR UPDATE`
-  const quotation = await tx.quotation.findUniqueOrThrow({
-    where: { id },
-    select: { status: true, quotationNumber: true, quotationDate: true, validUntil: true, serviceCharge: true, serviceTaxRate: true, grandTotal: true },
-  })
-  return { claim, quotation }
-}
-
-/** The quotation's claim: 409 QUOTATION_WITHOUT_DOCUMENT when an imported one names none. */
-function requireClaim(claim: Claim | null, quotation: { quotationNumber: string }): Claim {
-  if (claim === null) throw new QuotationWithoutDocumentError(quotation.quotationNumber, "warranty claim")
-  return claim
-}
-
-/** One line per replacement product, as its invoice has it (replacementLine), with the product's price as the list price. */
-async function quotedLines(tx: Tx, lines: readonly QuotedReplacementInput[], vatRate: number) {
-  const products = await tx.product.findMany({
-    where: { id: { in: lines.map((line) => line.productId) }, isDeleted: false },
-    select: { id: true, sku: true, title: true, cost: true, price: true, soldInFractions: true },
-  })
-  const taxRate = new Prisma.Decimal(vatRate)
-  return lines.map((line, index) => {
-    const product = products.find((row) => row.id === line.productId)
-    if (!product) throw new BadRequestError(`Line ${index + 1}: product ${line.productId} doesn't exist or is deleted`, { fields: { lines: "Not a product" } })
-    return { ...replacementLine(product, index + 1, line.quantity, taxRate), listPrice: product.price }
-  })
 }

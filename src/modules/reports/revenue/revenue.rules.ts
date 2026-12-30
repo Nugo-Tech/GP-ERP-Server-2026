@@ -1,12 +1,11 @@
 import { Prisma, type SalesDocumentType } from "#generated/prisma/client.js"
 
-// What counts as income, and of which kind (after-sales plan D2, D10). Every report and overview takes its figures
-// from here, so no two of them can disagree. A month's figures never change once it is over: an invoice counts in the
-// month it was finalized, and if it is cancelled later its same stored amounts count as a minus in the month it was
-// cancelled. A credit note's stored amounts count as a minus in the month it was approved, as income of its invoice's kind
-// (docs/decisions/credit-notes.md), so `net` is `invoiced` − `cancelled` − `credited`. Plain functions with no database
-// access, so revenue.rules.test.ts can check them directly; revenue.service.ts sums the stored columns and hands the sums
-// to splitRevenue.
+// What counts as income, and of which kind (after-sales plan D2, D10): a reference, which a report may use or not
+// (docs/plans/reports.md). A month's figures never change once it is over: an invoice counts in the month it was
+// finalized, and if it is cancelled later its same stored amounts count as a minus in the month it was cancelled. A credit
+// note's stored amounts count as a minus in the month it was approved, as income of its invoice's kind
+// (docs/decisions/credit-notes.md), so `net` is `invoiced` − `cancelled` − `credited`. revenue.service.ts sums the stored
+// columns and hands the sums to splitRevenue.
 
 const ZERO = new Prisma.Decimal(0)
 
@@ -66,8 +65,8 @@ export class RevenueMismatchError extends Error {
   }
 }
 
-const none = (): Amounts => ({ invoices: 0, net: ZERO, vat: ZERO, gross: ZERO })
-const emptyRevenue = (): Revenue => ({ sales: none(), repairParts: none(), repairCharges: none(), warrantyFees: none(), total: none() })
+const emptyAmounts = (): Amounts => ({ invoices: 0, net: ZERO, vat: ZERO, gross: ZERO })
+const emptyRevenue = (): Revenue => ({ sales: emptyAmounts(), repairParts: emptyAmounts(), repairCharges: emptyAmounts(), warrantyFees: emptyAmounts(), total: emptyAmounts() })
 const add = (a: Amounts, b: Amounts): Amounts => ({ invoices: a.invoices + b.invoices, net: a.net.add(b.net), vat: a.vat.add(b.vat), gross: a.gross.add(b.gross) })
 const sub = (a: Amounts, b: Amounts): Amounts => ({ invoices: a.invoices - b.invoices, net: a.net.sub(b.net), vat: a.vat.sub(b.vat), gross: a.gross.sub(b.gross) })
 /** A credit note takes its amounts off; the invoice it corrects is still an invoice. */

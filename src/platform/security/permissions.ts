@@ -78,11 +78,11 @@ export const PERMISSIONS = {
     EDIT: "Edit category",
     DELETE: "Delete category",
   },
-  CUSTOMERS: { 
+  CUSTOMERS: {
     VIEW: "View customers",
     CREATE: "Create customers",
     EDIT: "Edit customers",
-    DELETE: "Delete customers"
+    DELETE: "Delete customers",
   },
   SUPPLIERS: {
     VIEW: "View suppliers",

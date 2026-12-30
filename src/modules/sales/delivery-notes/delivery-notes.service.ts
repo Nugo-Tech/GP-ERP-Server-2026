@@ -35,6 +35,9 @@ import type { ListDeliveryNotesQuery, SetDispatchBody, SetItemVerifierBody } fro
 // stock. A draft with a mistake is cancelled: nothing moves (the invoice keeps its stock committed) and the invoice may
 // get a new note. An issued or delivered note moved goods and is never cancelled (docs/decisions/document-lifecycles.md).
 
+// A typed day far from today is a mistake (a wrong year); the old system took any.
+const DISPATCH_RANGE_DAYS = 366
+
 const person = { select: { id: true, name: true } } as const
 
 const summaryInclude = {
@@ -108,6 +111,48 @@ const detailInclude = {
   canceller: person,
 } satisfies Prisma.DeliveryNoteInclude
 
+type Warehouse = Awaited<ReturnType<typeof pickedWarehouse>>
+
+/**
+ * Whether the item issuer must be another user than the verifier: the rule of the warehouse the goods leave from. A
+ * missing warehouse keeps the strict rule; the note is refused for it anyway.
+ */
+async function needsSeparateIssuer(tx: Prisma.TransactionClient, warehouseId: number | null) {
+  if (warehouseId === null) return true
+  const warehouse = await tx.warehouse.findUnique({ where: { id: warehouseId }, select: { separateVerifierAndIssuer: true } })
+  return warehouse?.separateVerifierAndIssuer ?? true
+}
+
+/**
+ * The invoice's goods leave the warehouse (on hand and committed go down), and its sold units leave the company with
+ * them. Refused when the warehouse doesn't hold enough.
+ */
+async function takeGoodsOut(tx: Prisma.TransactionClient, invoiceId: number, deliveryNoteNumber: string, warehouse: Warehouse, actor: Actor) {
+  const goods = await assertWarehouseHoldsGoods(tx, invoiceId, warehouse)
+  await issue(tx, warehouse.id, goods, { invoiceId, reference: deliveryNoteNumber, remarks: "Delivery note issued" }, actor)
+  await unitsLeftTheCompany(tx, invoiceId, actor)
+}
+
+/** Throws the reason an update of a draft note changed nothing. */
+async function refuseDraftUpdate(tx: Prisma.TransactionClient, id: number): Promise<never> {
+  const note = await tx.deliveryNote.findUnique({
+    where: { id },
+    select: { status: true, itemVerifierId: true, warehouseId: true, warehouse: { select: { name: true } } },
+  })
+  if (!note) throw new NotFoundError("Delivery note", String(id))
+  if (note.status !== "draft") throw new DeliveryNoteNotDraftError(id)
+  if (!note.itemVerifierId) throw new ItemVerifierRequiredError(id)
+  if (note.warehouseId === null) throw new DeliveryNoteWarehouseRequiredError(id)
+  throw new SameVerifierAndIssuerError(note.warehouse?.name ?? `warehouse ${note.warehouseId}`)
+}
+
+/** Throws the reason an update of an issued note changed nothing. */
+async function refuseNotIssued(id: number): Promise<never> {
+  const note = await db.deliveryNote.findUnique({ where: { id }, select: { status: true } })
+  if (!note) throw new NotFoundError("Delivery note", String(id))
+  throw new DeliveryNoteNotIssuedError(id, note.status)
+}
+
 export function listDeliveryNotes({ q, since, status, invoiceId, ...page }: ListDeliveryNotesQuery) {
   const where: Prisma.DeliveryNoteWhereInput = {
     AND: [
@@ -169,9 +214,9 @@ export async function setItemVerifier(id: number, { userId, warehouseId }: SetIt
       where: { id, status: "draft" },
       data: { itemVerifierId: userId, warehouseId, modifiedBy: actor.id, modifiedAt: new Date() },
     })
-    if (count === 0) await refuse(id)
+    if (count === 0) await refuseDraftUpdate(tx, id)
     const { invoiceId } = await tx.deliveryNote.findUniqueOrThrow({ where: { id }, select: { invoiceId: true } })
-    await assertHoldsGoods(tx, invoiceId, warehouse)
+    await assertWarehouseHoldsGoods(tx, invoiceId, warehouse)
   })
   return getDeliveryNote(id)
 }
@@ -200,45 +245,19 @@ export async function setItemIssuer(id: number, userId: string, actor: Actor) {
     // issued: the rule read here is the one of the warehouse the goods leave from.
     const [{ warehouseId }] = await tx.$queryRaw<[{ warehouseId: number | null }]>`
       SELECT "warehouseId" FROM "DeliveryNote" WHERE id = ${id} FOR UPDATE`
-    const rule = warehouseId === null ? null : await tx.warehouse.findUnique({ where: { id: warehouseId }, select: { separateVerifierAndIssuer: true } })
-    // A missing warehouse keeps the strict rule; the note is refused for it below anyway.
-    const separate = rule?.separateVerifierAndIssuer ?? true
+    const separateIssuer = await needsSeparateIssuer(tx, warehouseId)
     const now = new Date()
-    // Both leave out a note with no verifier (NULL <> x isn't true), so refuse() says which rule failed.
+    // Both leave out a note with no verifier (NULL <> x isn't true), so refuseDraftUpdate() says which rule failed.
     const { count } = await tx.deliveryNote.updateMany({
-      where: { id, status: "draft", itemVerifierId: separate ? { not: userId } : { not: null }, warehouseId: { not: null } },
+      where: { id, status: "draft", itemVerifierId: separateIssuer ? { not: userId } : { not: null }, warehouseId: { not: null } },
       data: { deliveryNoteNumber, itemIssuerId: userId, status: "issued", issuedAt: now, modifiedBy: actor.id, modifiedAt: now },
     })
-    if (count === 0) await refuse(id)
+    if (count === 0) await refuseDraftUpdate(tx, id)
     await takeGoodsOut(tx, note.invoiceId, deliveryNoteNumber, await pickedWarehouse(tx, warehouseId!), actor)
     if (claimId !== null) await issueWarrantyClaim(tx, claimId, note.invoiceId, deliveryNoteNumber, actor)
   })
   return getDeliveryNote(id)
 }
-
-/** Cancels a draft note with the reason. Nothing moves: the invoice keeps its stock committed and may get a new note. */
-export async function cancelDeliveryNote(id: number, reason: string, actor: Actor) {
-  await db.$transaction(async (tx) => {
-    const note = await tx.deliveryNote.findUnique({ where: { id }, select: { deliveryNoteNumber: true, invoiceId: true } })
-    if (!note) throw new NotFoundError("Delivery note", String(id))
-    // The invoice first, as issuing the note and cancelling the invoice lock it.
-    await tx.$executeRaw`SELECT 1 FROM "Invoice" WHERE id = ${note.invoiceId} FOR UPDATE`
-    await tx.$executeRaw`SELECT 1 FROM "DeliveryNote" WHERE id = ${id} FOR UPDATE`
-    const locked = await tx.deliveryNote.findUniqueOrThrow({ where: { id }, select: { status: true, invoice: { select: { warrantyClaimId: true } } } })
-    if (locked.status === "cancelled") throw new DeliveryNoteCancelledError(note.deliveryNoteNumber)
-    if (locked.status !== "draft") throw new DeliveryNoteMovedGoodsError(note.deliveryNoteNumber)
-    if (locked.invoice.warrantyClaimId !== null) throw new WarrantyDeliveryNoteError(note.deliveryNoteNumber)
-    const now = new Date()
-    await tx.deliveryNote.update({
-      where: { id },
-      data: { status: "cancelled", cancelReason: reason, cancelledBy: actor.id, cancelledAt: now, modifiedBy: actor.id, modifiedAt: now },
-    })
-  })
-  return getDeliveryNote(id)
-}
-
-// A typed day far from today is a mistake (a wrong year); the old system took any.
-const DISPATCH_RANGE_DAYS = 366
 
 /** Sets or changes the dispatch date and delivery method of an issued note. */
 export async function setDispatch(id: number, { dispatchDate, deliveryMethod }: SetDispatchBody, actor: Actor) {
@@ -264,22 +283,25 @@ export async function confirmDelivered(id: number, actor: Actor) {
   return getDeliveryNote(id)
 }
 
-async function refuseNotIssued(id: number): Promise<never> {
-  const note = await db.deliveryNote.findUnique({ where: { id }, select: { status: true } })
-  if (!note) throw new NotFoundError("Delivery note", String(id))
-  throw new DeliveryNoteNotIssuedError(id, note.status)
-}
-
-type Warehouse = Awaited<ReturnType<typeof pickedWarehouse>>
-
-/**
- * The invoice's goods leave the warehouse (on hand and committed go down), and its sold units leave the company with
- * them. Refused when the warehouse doesn't hold enough.
- */
-async function takeGoodsOut(tx: Prisma.TransactionClient, invoiceId: number, deliveryNoteNumber: string, warehouse: Warehouse, actor: Actor) {
-  const goods = await assertHoldsGoods(tx, invoiceId, warehouse)
-  await issue(tx, warehouse.id, goods, { invoiceId, reference: deliveryNoteNumber, remarks: "Delivery note issued" }, actor)
-  await unitsLeftTheCompany(tx, invoiceId, actor)
+/** Cancels a draft note with the reason. Nothing moves: the invoice keeps its stock committed and may get a new note. */
+export async function cancelDeliveryNote(id: number, reason: string, actor: Actor) {
+  await db.$transaction(async (tx) => {
+    const note = await tx.deliveryNote.findUnique({ where: { id }, select: { deliveryNoteNumber: true, invoiceId: true } })
+    if (!note) throw new NotFoundError("Delivery note", String(id))
+    // The invoice first, as issuing the note and cancelling the invoice lock it.
+    await tx.$executeRaw`SELECT 1 FROM "Invoice" WHERE id = ${note.invoiceId} FOR UPDATE`
+    await tx.$executeRaw`SELECT 1 FROM "DeliveryNote" WHERE id = ${id} FOR UPDATE`
+    const lockedNote = await tx.deliveryNote.findUniqueOrThrow({ where: { id }, select: { status: true, invoice: { select: { warrantyClaimId: true } } } })
+    if (lockedNote.status === "cancelled") throw new DeliveryNoteCancelledError(note.deliveryNoteNumber)
+    if (lockedNote.status !== "draft") throw new DeliveryNoteMovedGoodsError(note.deliveryNoteNumber)
+    if (lockedNote.invoice.warrantyClaimId !== null) throw new WarrantyDeliveryNoteError(note.deliveryNoteNumber)
+    const now = new Date()
+    await tx.deliveryNote.update({
+      where: { id },
+      data: { status: "cancelled", cancelReason: reason, cancelledBy: actor.id, cancelledAt: now, modifiedBy: actor.id, modifiedAt: now },
+    })
+  })
+  return getDeliveryNote(id)
 }
 
 /**
@@ -287,7 +309,7 @@ async function takeGoodsOut(tx: Prisma.TransactionClient, invoiceId: number, del
  * that doesn't hold them as free stock (409 NOT_ENOUGH_STOCK). Where its units were scanned doesn't matter: stock is
  * counted per warehouse, units aren't (docs/plans/serial-numbers.md §C). Returns the goods per product.
  */
-async function assertHoldsGoods(tx: Prisma.TransactionClient, invoiceId: number, warehouse: Warehouse) {
+async function assertWarehouseHoldsGoods(tx: Prisma.TransactionClient, invoiceId: number, warehouse: Warehouse) {
   const onTransfers = await invoiceStockOnTransfers(tx, invoiceId)
   if (onTransfers.length > 0) throw new InvoiceStockOnTransferError(onTransfers)
   const items = await tx.invoiceItem.findMany({ where: { invoiceId, isDeleted: false }, select: { productId: true, quantity: true } })
@@ -298,24 +320,13 @@ async function assertHoldsGoods(tx: Prisma.TransactionClient, invoiceId: number,
   })
   // Only free stock may leave: what is reserved there is on a stock transfer.
   const shortfalls = goods.flatMap(({ productId, quantity }) => {
-    const product = products.find((row) => row.id === productId)!
+    const product = products.find(({ id }) => id === productId)!
     const level = product.stockLevels[0]
     const free = level ? level.onHand.sub(level.reserved) : NO_QUANTITY
-    return free.gte(quantity) ? [] : [{ productId, sku: product.sku, figure: `free in ${warehouse.name} (on hand − reserved)`, has: free.toNumber(), needed: quantity.toNumber() }]
+    if (free.gte(quantity)) return []
+    const figure = `free in ${warehouse.name} (on hand − reserved)`
+    return [{ productId, sku: product.sku, figure, has: free.toNumber(), needed: quantity.toNumber() }]
   })
   if (shortfalls.length > 0) throw new NotEnoughStockError(shortfalls)
   return goods
-}
-
-/** Throws the reason a conditional update changed nothing. */
-async function refuse(id: number): Promise<never> {
-  const note = await db.deliveryNote.findUnique({
-    where: { id },
-    select: { status: true, itemVerifierId: true, warehouseId: true, warehouse: { select: { name: true } } },
-  })
-  if (!note) throw new NotFoundError("Delivery note", String(id))
-  if (note.status !== "draft") throw new DeliveryNoteNotDraftError(id)
-  if (!note.itemVerifierId) throw new ItemVerifierRequiredError(id)
-  if (note.warehouseId === null) throw new DeliveryNoteWarehouseRequiredError(id)
-  throw new SameVerifierAndIssuerError(note.warehouse?.name ?? `warehouse ${note.warehouseId}`)
 }

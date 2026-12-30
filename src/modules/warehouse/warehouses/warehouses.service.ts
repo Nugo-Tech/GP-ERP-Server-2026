@@ -2,6 +2,7 @@ import type { Prisma } from "#generated/prisma/client.js"
 import { db } from "#core/db.js"
 import { BadRequestError, ConflictError, NotFoundError } from "#http/errors.js"
 import type { Actor } from "#security/auth.plugin.js"
+import { holdingStatuses } from "#modules/warehouse/stock-transfers/stock-transfers.rules.js"
 import type { CreateWarehouseBody, ListWarehousesQuery, UpdateWarehouseBody } from "./warehouses.schema.js"
 
 export function listWarehouses({ includeDeleted }: ListWarehousesQuery) {
@@ -58,7 +59,7 @@ async function assertEmpty(tx: Prisma.TransactionClient, id: number) {
   const [stock, transfers] = await Promise.all([
     tx.stockLevel.count({ where: { warehouseId: id, onHand: { gt: 0 } } }),
     tx.stockTransfer.count({
-      where: { OR: [{ fromWarehouseId: id }, { toWarehouseId: id }], status: { in: ["pending", "approved", "inTransit"] }, isDeleted: false },
+      where: { OR: [{ fromWarehouseId: id }, { toWarehouseId: id }], status: { in: holdingStatuses }, isDeleted: false },
     }),
   ])
   if (stock > 0) throw new ConflictError("This warehouse holds stock, so it can't be deleted. Move or adjust its stock first")

@@ -3,7 +3,7 @@ import { db, isForeignKeyViolation, isUniqueViolation } from "#core/db.js"
 import { BadRequestError, ConflictError, NotFoundError } from "#http/errors.js"
 import { hashPassword } from "#security/password.js"
 import { sessions } from "#security/sessions.js"
-import { loadRoleNodes, managedRoleIds, type Manager } from "#modules/admin/roles/roles.service.access.js"
+import { loadManagedRoleIds, type Manager } from "#modules/admin/roles/roles.service.access.js"
 import { OutsideBranchError, SystemRoleError } from "#modules/admin/roles/roles.errors.js"
 import { OwnAccountError, SuperAdminUserError } from "./users.errors.js"
 import type { CreateUserBody, ListUsersQuery, UpdateUserBody } from "./users.schema.js"
@@ -13,40 +13,44 @@ import type { CreateUserBody, ListUsersQuery, UpdateUserBody } from "./users.sch
 // own role, branch or status: so nobody can promote, lock out or deactivate themselves, and the one Super Admin's account
 // can only be changed by the Super Admin (or recovered with `npm run admin:restore`).
 
-const withRole = { role: { select: { name: true, isSystem: true } }, branch: { select: { name: true } } } satisfies Prisma.UserInclude
+const userInclude = { role: { select: { name: true, isSystem: true } }, branch: { select: { name: true } } } satisfies Prisma.UserInclude
 
 // GetPayload doesn't know about the global `omit` in platform/core/db.ts, so drop passwordHash here to match what queries return.
-type UserRow = Omit<Prisma.UserGetPayload<{ include: typeof withRole }>, "passwordHash">
+type UserWithRole = Omit<Prisma.UserGetPayload<{ include: typeof userInclude }>, "passwordHash">
 
-const toUser = ({ role, branch, ...user }: UserRow, managed: ReadonlySet<string>) => ({
+const toUser = ({ role, branch, ...user }: UserWithRole, managed: ReadonlySet<string>) => ({
   ...user,
   roleName: role.name,
   branchName: branch.name,
   canManage: managed.has(user.roleId),
 })
 
-const managedBy = async (manager: Manager) => managedRoleIds(manager, await loadRoleNodes())
+async function findUser(id: string): Promise<UserWithRole> {
+  const user = await db.user.findUnique({ where: { id }, include: userInclude })
+  if (!user) throw new NotFoundError("User", id)
+  return user
+}
 
 export async function listUsers({ includeDeleted }: ListUsersQuery, manager: Manager) {
   const [users, managed] = await Promise.all([
-    db.user.findMany({ where: includeDeleted ? {} : { isDeleted: false }, include: withRole, orderBy: { createdAt: "desc" } }),
-    managedBy(manager),
+    db.user.findMany({ where: includeDeleted ? {} : { isDeleted: false }, include: userInclude, orderBy: { createdAt: "desc" } }),
+    loadManagedRoleIds(manager),
   ])
   return users.map((user) => toUser(user, managed))
 }
 
 export async function getUser(id: string, manager: Manager) {
-  return toUser(await findUser(id), await managedBy(manager))
+  return toUser(await findUser(id), await loadManagedRoleIds(manager))
 }
 
 export async function createUser({ password, ...data }: CreateUserBody, manager: Manager) {
-  const managed = await managedBy(manager)
+  const managed = await loadManagedRoleIds(manager)
   await assertAssignable(data.roleId, managed)
   await assertActiveBranch(data.branchId)
   const user = await db.user
     .create({
       data: { ...data, passwordHash: await hashPassword(password), createdBy: manager.id },
-      include: withRole,
+      include: userInclude,
     })
     .catch(toUserWriteError)
   return toUser(user, managed)
@@ -54,15 +58,8 @@ export async function createUser({ password, ...data }: CreateUserBody, manager:
 
 export async function updateUser(id: string, { password, ...changes }: UpdateUserBody, manager: Manager) {
   const target = await findUser(id)
-  const managed = await managedBy(manager)
-  const changesAccess = changes.roleId !== undefined || changes.branchId !== undefined || changes.isDeleted !== undefined
-  if (id === manager.id) {
-    if (changesAccess) throw new OwnAccountError()
-  } else if (target.role.isSystem) {
-    throw new SuperAdminUserError()
-  } else if (!managed.has(target.roleId)) {
-    throw new OutsideBranchError("You can only manage the users in the roles under your own role")
-  }
+  const managed = await loadManagedRoleIds(manager)
+  assertMayChange(target, changes, manager, managed)
   if (changes.roleId !== undefined && changes.roleId !== target.roleId) await assertAssignable(changes.roleId, managed)
   if (changes.branchId !== undefined && changes.branchId !== target.branchId) await assertActiveBranch(changes.branchId)
 
@@ -75,7 +72,7 @@ export async function updateUser(id: string, { password, ...changes }: UpdateUse
         modifiedBy: manager.id,
         modifiedAt: new Date(),
       },
-      include: withRole,
+      include: userInclude,
     })
     .catch(toUserWriteError)
 
@@ -99,10 +96,15 @@ export async function reserveUserId(): Promise<string> {
   return row.id
 }
 
-async function findUser(id: string): Promise<UserRow> {
-  const user = await db.user.findUnique({ where: { id }, include: withRole })
-  if (!user) throw new NotFoundError("User", id)
-  return user
+/** Users may change their own account except its role, branch and status; anyone else's only when they manage its role. */
+function assertMayChange(target: UserWithRole, changes: UpdateUserBody, manager: Manager, managed: ReadonlySet<string>) {
+  if (target.id === manager.id) {
+    const changesAccess = changes.roleId !== undefined || changes.branchId !== undefined || changes.isDeleted !== undefined
+    if (changesAccess) throw new OwnAccountError()
+    return
+  }
+  if (target.role.isSystem) throw new SuperAdminUserError()
+  if (!managed.has(target.roleId)) throw new OutsideBranchError("You can only manage the users in the roles under your own role")
 }
 
 /** A user can be put in a role the manager manages, never in the system role. */

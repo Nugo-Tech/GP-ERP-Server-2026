@@ -13,20 +13,20 @@ export async function getCategory(id: string) {
   return category
 }
 
-export function createCategory(data: CreateCategoryBody, actor: Actor) {
-  return db.category.create({ data: { ...data, createdBy: actor.id } })
+export function createCategory(body: CreateCategoryBody, actor: Actor) {
+  return db.category.create({ data: { ...body, createdBy: actor.id } })
 }
 
 // Unknown id → Prisma P2025 → 404, duplicate name → P2002 → 409 (platform/http/error-handler.plugin.ts).
-export async function updateCategory(id: string, data: UpdateCategoryBody, actor: Actor) {
-  if (data.isDeleted === true) {
-    const inUse = await db.product.count({ where: { categoryId: id, isDeleted: false } })
-    if (inUse > 0) throw new ConflictError(`Category ${id} is used by ${inUse} active product(s); move or delete them first`)
+export async function updateCategory(id: string, body: UpdateCategoryBody, actor: Actor) {
+  if (body.isDeleted === true) {
+    const activeProducts = await db.product.count({ where: { categoryId: id, isDeleted: false } })
+    if (activeProducts > 0) throw new ConflictError(`Category ${id} is used by ${activeProducts} active product(s); move or delete them first`)
   }
-  return db.category.update({ where: { id }, data: { ...data, modifiedBy: actor.id, modifiedAt: new Date() } })
+  return db.category.update({ where: { id }, data: { ...body, modifiedBy: actor.id, modifiedAt: new Date() } })
 }
 
-/** Categories are never deleted: they're deactivated, so products keep their history. `PATCH { isDeleted: false }` restores one. */
+/** A soft delete, so products keep their history. `PATCH { isDeleted: false }` restores it. */
 export async function deleteCategory(id: string, actor: Actor) {
   await updateCategory(id, { isDeleted: true }, actor)
 }

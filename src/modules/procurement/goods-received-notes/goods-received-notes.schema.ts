@@ -11,12 +11,6 @@ const productId = z.string().regex(/^PROD\d{6,}$/, "Must be a product id like PR
 // Integer ids: anything above 2^31 − 1 can't exist (and would fail in Prisma, not 404).
 const intId = z.coerce.number().int().positive().max(2147483647)
 
-export const goodsReceivedNoteIdParams = z.object({ id: intId })
-
-export const orderParams = z.object({ internalRequisitionId: intId })
-
-export const deliveryNoParams = goodsReceivedNoteIdParams.extend({ deliveryNo: intId })
-
 export const goodsReceivedNoteStatus = z
   .enum(["draft", "pending", "approved", "rejected", "partiallyCompleted", "completed", "completedIncomplete", "cancelled"])
   .describe(
@@ -24,6 +18,70 @@ export const goodsReceivedNoteStatus = z
       "rejected: an edit makes it a draft again; partiallyCompleted: marked, what was entered is in stock, still " +
       "editable; completed / completedIncomplete (with incompleteReason): final; cancelled: before anything was in stock",
   )
+
+export const goodsReceivedNoteIdParams = z.object({ id: intId })
+
+export const orderParams = z.object({ internalRequisitionId: intId })
+
+export const deliveryNoParams = goodsReceivedNoteIdParams.extend({ deliveryNo: intId })
+
+export const goodsReceivedNoteIdsQuery = z.object({
+  ids: z
+    .string()
+    .regex(/^[1-9]\d*(,[1-9]\d*)*$/, "Comma-separated GRN ids")
+    .transform((text) => [...new Set(text.split(",").map(Number))])
+    .pipe(z.array(z.number().int().max(2147483647)).max(100))
+    .describe("Comma-separated GRN ids, at most 100"),
+})
+
+export const listGoodsReceivedNotesQuery = pageQuery.extend({
+  limit: documentListLimit,
+  q: searchText
+    .optional()
+    .describe("Every word (3+ characters) must match part of the GRN, IR or PO number, the supplier's code or name, or a supplier invoice number"),
+  since: dateOnly.optional().describe("Created on or after this day (UTC), plus every older one still open (not completed or cancelled): a list's usual window"),
+  status: goodsReceivedNoteStatus.optional(),
+  supplierId: supplierId.optional(),
+}).refine(...onlySearchesAbove100)
+
+// What a client sends for a delivery: what came of each product (0 or more; lines with 0 aren't stored).
+export const deliveryItemInput = z.object({
+  productId,
+  quantity: quantityOrNoneInput.describe("Any quantity; more than ordered needs excessReason"),
+  remarks: z.string().trim().min(1).max(500).nullable().default(null),
+  excessReason: z
+    .string()
+    .trim()
+    .min(1)
+    .max(500)
+    .optional()
+    .describe("Why more than ordered arrived; required when the line's total goes over its ordered quantity (kept once given)"),
+})
+
+export const deliveryBody = z.object({
+  warehouseId: pickedWarehouseId.describe("Where the goods arrived; they go into its stock when the GRN is marked partially completed or completed"),
+  receivedDate: dateOnly.optional().describe("Defaults to today"),
+  supplierInvoiceNumber: z.string().trim().min(1).max(100).nullable().default(null),
+  remarks: z.string().trim().min(1).max(500).nullable().default(null),
+  items: z
+    .array(deliveryItemInput)
+    .min(1, "Add what came")
+    .max(200)
+    .refine((items) => new Set(items.map((item) => item.productId)).size === items.length, "Each product can be on one line only")
+    .refine((items) => items.some((item) => item.quantity.gt(0)), "Receive at least one product"),
+})
+
+export const reasonBody = z.object({ reason: z.string().trim().min(1, "Give a reason").max(500) })
+
+export const addSerialsBody = z.object({
+  warehouseId: pickedWarehouseId.describe("Where the units are; each goes into its stock"),
+  productId,
+  units: z
+    .array(unitInput)
+    .min(1)
+    .max(500)
+    .describe("Serials for units of a serial-tracked line already in stock, at most its serials still missing"),
+})
 
 const party = z.object({ id: z.string(), name: z.string() })
 const product = z.object({
@@ -128,15 +186,6 @@ export const goodsReceivedNote = goodsReceivedNoteSummary.extend({
 
 export const goodsReceivedNotePage = pageResult(goodsReceivedNoteSummary)
 
-export const goodsReceivedNoteIdsQuery = z.object({
-  ids: z
-    .string()
-    .regex(/^[1-9]\d*(,[1-9]\d*)*$/, "Comma-separated GRN ids")
-    .transform((text) => [...new Set(text.split(",").map(Number))])
-    .pipe(z.array(z.number().int().max(2147483647)).max(100))
-    .describe("Comma-separated GRN ids, at most 100"),
-})
-
 export const goodsReceivedNoteSummaryList = z.array(goodsReceivedNoteSummary)
 
 // What an order (an IR, with its PO when local) has received so far, for the GRN form and the IR and PO pages.
@@ -161,55 +210,6 @@ export const orderReceipt = z.object({
     .nullable()
     .describe("The order's GRN, once it is created"),
   blockedReason: z.string().nullable().describe("Why the order's GRN can't be created now; null when it can"),
-})
-
-export const listGoodsReceivedNotesQuery = pageQuery.extend({
-  limit: documentListLimit,
-  q: searchText
-    .optional()
-    .describe("Every word (3+ characters) must match part of the GRN, IR or PO number, the supplier's code or name, or a supplier invoice number"),
-  since: dateOnly.optional().describe("Created on or after this day (UTC), plus every older one still open (not completed or cancelled): a list's usual window"),
-  status: goodsReceivedNoteStatus.optional(),
-  supplierId: supplierId.optional(),
-}).refine(...onlySearchesAbove100)
-
-// What a client sends for a delivery: what came of each product (0 or more; lines with 0 aren't stored).
-export const deliveryItemInput = z.object({
-  productId,
-  quantity: quantityOrNoneInput.describe("Any quantity; more than ordered needs excessReason"),
-  remarks: z.string().trim().min(1).max(500).nullable().default(null),
-  excessReason: z
-    .string()
-    .trim()
-    .min(1)
-    .max(500)
-    .optional()
-    .describe("Why more than ordered arrived; required when the line's total goes over its ordered quantity (kept once given)"),
-})
-
-export const deliveryBody = z.object({
-  warehouseId: pickedWarehouseId.describe("Where the goods arrived; they go into its stock when the GRN is marked partially completed or completed"),
-  receivedDate: dateOnly.optional().describe("Defaults to today"),
-  supplierInvoiceNumber: z.string().trim().min(1).max(100).nullable().default(null),
-  remarks: z.string().trim().min(1).max(500).nullable().default(null),
-  items: z
-    .array(deliveryItemInput)
-    .min(1, "Add what came")
-    .max(200)
-    .refine((items) => new Set(items.map((item) => item.productId)).size === items.length, "Each product can be on one line only")
-    .refine((items) => items.some((item) => item.quantity.gt(0)), "Receive at least one product"),
-})
-
-export const reasonBody = z.object({ reason: z.string().trim().min(1, "Give a reason").max(500) })
-
-export const addSerialsBody = z.object({
-  warehouseId: pickedWarehouseId.describe("Where the units are; each goes into its stock"),
-  productId,
-  units: z
-    .array(unitInput)
-    .min(1)
-    .max(500)
-    .describe("Serials for units of a serial-tracked line already in stock, at most its serials still missing"),
 })
 
 export type ListGoodsReceivedNotesQuery = z.infer<typeof listGoodsReceivedNotesQuery>

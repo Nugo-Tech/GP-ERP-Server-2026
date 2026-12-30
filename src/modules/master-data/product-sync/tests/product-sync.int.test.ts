@@ -178,6 +178,27 @@ describe("product sync", () => {
     expect(res.json()).toMatchObject({ error: { code: "PRODUCT_HAS_STOCK" } })
   })
 
+  it("refuses to restore a product into its deleted category, unless the change moves it to another", async () => {
+    const category = await db.category.create({ data: { name: `TSTSYNC deleted ${stamp}`, isDeleted: true } })
+    const product = await db.product.create({
+      data: { sku: sku("R"), title: "Sync test R", categoryId: category.id, warrantyMonths: 0, trackingType: "quantity", isDeleted: true },
+    })
+    const restored: FieldChange = { field: "isDeleted", erp: true, cms: false }
+    const restore = (changes: FieldChange[]) =>
+      insertChange({ letter: "R", kind: "update", productId: product.id, changes, error: "Test: never synced automatically" })
+
+    const refused = await restore([restored])
+    const res = await syncRoute(refused.id, user.cookie)
+    expect(res.statusCode).toBe(409)
+    expect(res.json().error.code).toBe("PRODUCT_CATEGORY_DELETED")
+    expect((await db.product.findUniqueOrThrow({ where: { id: product.id } })).isDeleted).toBe(true)
+    await db.productSync.update({ where: { id: refused.id }, data: { status: "superseded" } })
+
+    const moved = await restore([restored, { field: "category", erp: category.name, cms: "Other" }])
+    expect((await syncRoute(moved.id, user.cookie)).statusCode).toBe(200)
+    expect((await db.product.findUniqueOrThrow({ where: { id: product.id } })).isDeleted).toBe(false)
+  })
+
   it("refuses a change that isn't pending", async () => {
     const change = await insertChange({ letter: "D", kind: "create", changes: [], status: "superseded" })
     await expect(syncChange(change.id, null)).rejects.toBeInstanceOf(SyncChangeClosedError)

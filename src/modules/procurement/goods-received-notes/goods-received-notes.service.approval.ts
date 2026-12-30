@@ -15,6 +15,18 @@ import {
 // then approved or rejected. Unlike an IR or PO it isn't submitted by saving it: its deliveries are entered one by one,
 // so the user says when it is ready.
 
+/** Approves or rejects a pending GRN and records the decision in the same transaction. Moves no stock. */
+async function decide(id: number, decision: "approved" | "rejected", reason: string | undefined, actor: Actor) {
+  await db.$transaction(async (tx) => {
+    const note = await lockGoodsReceivedNote(tx, id)
+    if (note.status !== "pending") throw new GoodsReceivedNoteStatusError(`${note.grnNumber} isn't waiting for approval`)
+
+    await setStatus(tx, id, { status: decision }, actor)
+    await recordApproval(tx, { screen: SCREEN, documentId: id, decision, ...(reason !== undefined && { reason }) }, actor)
+  })
+  return getGoodsReceivedNote(id)
+}
+
 /** Draft → pending, or approved at once when GRNs don't need approval. */
 export async function submitGoodsReceivedNote(id: number, actor: Actor) {
   await db.$transaction(async (tx) => {
@@ -36,16 +48,4 @@ export function approveGoodsReceivedNote(id: number, actor: Actor) {
 
 export function rejectGoodsReceivedNote(id: number, reason: string, actor: Actor) {
   return decide(id, "rejected", reason, actor)
-}
-
-/** Approves or rejects a pending GRN and records the decision in the same transaction. Moves no stock. */
-async function decide(id: number, decision: "approved" | "rejected", reason: string | undefined, actor: Actor) {
-  await db.$transaction(async (tx) => {
-    const note = await lockGoodsReceivedNote(tx, id)
-    if (note.status !== "pending") throw new GoodsReceivedNoteStatusError(`${note.grnNumber} isn't waiting for approval`)
-
-    await setStatus(tx, id, { status: decision }, actor)
-    await recordApproval(tx, { screen: SCREEN, documentId: id, decision, ...(reason !== undefined && { reason }) }, actor)
-  })
-  return getGoodsReceivedNote(id)
 }

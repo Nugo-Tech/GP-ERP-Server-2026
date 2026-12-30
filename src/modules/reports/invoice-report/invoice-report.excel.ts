@@ -7,9 +7,13 @@ import { invoiceReport, invoiceReportDetails } from "./invoice-report.service.js
 
 const moneyFormat = "#,##0.00"
 
+const invoiceTypes = { sales: "Sales", service: "Service", warranty: "Warranty" } as const
+
+const creditNoteTypes = { goodsReturn: "Goods returned", amountOnly: "Amount only" } as const
+
 const paymentMethods: Record<string, string> = { cash: "Cash", credit: "Credit", cheque: "Cheque", bankTransfer: "Bank Transfer" }
 
-const statusWords: Record<string, string> = {
+const statusLabels: Record<string, string> = {
   draft: "Draft",
   prepared: "Prepared",
   paymentConfirmed: "Payment confirmed",
@@ -56,8 +60,6 @@ const invoiceColumns: Column[] = [
   { header: "Created at", key: "createdAt", width: 20 },
 ]
 
-const invoiceTypes = { sales: "Sales", service: "Service", warranty: "Warranty" } as const
-
 const lineColumns: Column[] = [
   { header: "Invoice No.", key: "number", width: 18 },
   { header: "Line", key: "lineNo", width: 6 },
@@ -91,7 +93,12 @@ const creditNoteColumns: Column[] = [
   { header: "Total", key: "grandTotal", width: 16, money: true },
 ]
 
-const creditNoteTypes = { goodsReturn: "Goods returned", amountOnly: "Amount only" } as const
+function addSheet(book: ExcelJS.Workbook, name: string, columns: Column[]) {
+  const worksheet = book.addWorksheet(name, { views: [{ state: "frozen", ySplit: 1 }] })
+  worksheet.columns = columns.map(({ money, ...column }) => (money ? { ...column, style: { numFmt: moneyFormat } } : column))
+  worksheet.getRow(1).font = { bold: true }
+  return worksheet
+}
 
 export async function invoiceReportExcel(query: InvoiceReportQuery) {
   const [invoices, report, { timezone }] = await Promise.all([invoiceReportDetails(query), invoiceReport(query), getSettings()])
@@ -101,14 +108,14 @@ export async function invoiceReportExcel(query: InvoiceReportQuery) {
 
   const { Workbook } = (await import("exceljs")).default
   const book = new Workbook()
-  const invoiceSheet = sheet(book, "Invoices", invoiceColumns)
+  const invoiceSheet = addSheet(book, "Invoices", invoiceColumns)
   for (const invoice of invoices) {
     invoiceSheet.addRow({
       number: invoice.invoiceNumber,
       type: invoiceTypes[invoice.type],
       finalizedAt: at(invoice.finalizedAt),
       dueDate: invoice.dueDate.toISOString().slice(0, 10),
-      status: statusWords[invoice.status] ?? invoice.status,
+      status: statusLabels[invoice.status] ?? invoice.status,
       quotation: invoice.quotation?.quotationNumber ?? "",
       customerCode: invoice.customer.code,
       customerName: invoice.customer.name,
@@ -135,22 +142,22 @@ export async function invoiceReportExcel(query: InvoiceReportQuery) {
       createdAt: at(invoice.createdAt),
     })
   }
-  const totals = invoiceSheet.addRow({
-    number: `Total: ${report.totals.invoices} invoices`,
-    subtotal: report.totals.subtotal.toNumber(),
-    discountTotal: report.totals.discount.toNumber(),
-    taxTotal: report.totals.vat.toNumber(),
-    grandTotal: report.totals.total.toNumber(),
-  })
-  totals.font = { bold: true }
+  const addTotalRow = (number: string, { subtotal, discount, vat, total }: NonNullable<typeof report.net>) => {
+    invoiceSheet.addRow({
+      number,
+      subtotal: subtotal.toNumber(),
+      discountTotal: discount.toNumber(),
+      taxTotal: vat.toNumber(),
+      grandTotal: total.toNumber(),
+    }).font = { bold: true }
+  }
+  addTotalRow(`Total: ${report.totals.invoices} invoices`, report.totals)
   if (report.creditNotes && report.net) {
-    const totalRow = (number: string, { subtotal, discount, vat, total }: typeof report.net) =>
-      invoiceSheet.addRow({ number, subtotal: subtotal.toNumber(), discountTotal: discount.toNumber(), taxTotal: vat.toNumber(), grandTotal: total.toNumber() })
     const { totals: credited, rows: creditNotes } = report.creditNotes
-    totalRow(`Less: ${credited.creditNotes} credit notes`, credited).font = { bold: true }
-    totalRow("Net sales", report.net).font = { bold: true }
+    addTotalRow(`Less: ${credited.creditNotes} credit notes`, credited)
+    addTotalRow("Net sales", report.net)
 
-    const creditNoteSheet = sheet(book, "Credit notes", creditNoteColumns)
+    const creditNoteSheet = addSheet(book, "Credit notes", creditNoteColumns)
     for (const note of creditNotes) {
       creditNoteSheet.addRow({
         number: note.creditNoteNumber,
@@ -170,7 +177,7 @@ export async function invoiceReportExcel(query: InvoiceReportQuery) {
     }
   }
 
-  const lineSheet = sheet(book, "Lines", lineColumns)
+  const lineSheet = addSheet(book, "Lines", lineColumns)
   for (const invoice of invoices) {
     for (const line of invoice.items) {
       lineSheet.addRow({
@@ -193,11 +200,4 @@ export async function invoiceReportExcel(query: InvoiceReportQuery) {
   }
 
   return Buffer.from(await book.xlsx.writeBuffer())
-}
-
-function sheet(book: ExcelJS.Workbook, name: string, columns: Column[]) {
-  const result = book.addWorksheet(name, { views: [{ state: "frozen", ySplit: 1 }] })
-  result.columns = columns.map(({ money, ...column }) => (money ? { ...column, style: { numFmt: moneyFormat } } : column))
-  result.getRow(1).font = { bold: true }
-  return result
 }

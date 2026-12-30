@@ -1,15 +1,20 @@
 import { Prisma, type TrackingType } from "#generated/prisma/client.js"
 import { BadRequestError } from "#http/errors.js"
-import { lineAmounts } from "#money/lineAmounts.js"
-import { InsufficientStockError } from "#modules/sales/invoices/invoices.errors.js"
+import { lineAmounts, type LineAmounts } from "#money/lineAmounts.js"
 import { assertQuantityFits } from "#money/quantities.js"
+import { InsufficientStockError } from "#modules/sales/invoices/invoices.errors.js"
 import { quantitiesByProduct, stockShortages } from "#modules/sales/invoices/invoices.rules.js"
-import { faultyWarrantyEnd, type Claim, type Tx } from "./warranty-invoices.service.claims.js"
 import { lineWarranty, warrantyInvoiceTotals } from "./warranty-invoices.rules.js"
 import type { ReplacementLineInput } from "./warranty-invoices.schema.js"
+import { faultyWarrantyEnd, type Claim, type Tx } from "./warranty-invoices.service.claims.js"
 
 /** A replacement line without its warranty, as a warranty invoice and a warranty quotation both have it: 0.00, no discount. */
-export function replacementLine(product: { id: string; sku: string; title: string; cost: Prisma.Decimal; soldInFractions: boolean }, lineNo: number, quantity: Prisma.Decimal, taxRate: Prisma.Decimal) {
+export function replacementLine(
+  product: { id: string; sku: string; title: string; cost: Prisma.Decimal; soldInFractions: boolean },
+  lineNo: number,
+  quantity: Prisma.Decimal,
+  taxRate: Prisma.Decimal,
+) {
   assertQuantityFits(product, quantity)
   const linePricing = { quantity, unitPrice: new Prisma.Decimal(0), discountType: "none" as const, discountValue: new Prisma.Decimal(0), taxRate }
   return { lineNo, productId: product.id, description: product.title, unitCost: product.cost, ...linePricing, ...lineAmounts(linePricing) }
@@ -33,11 +38,11 @@ export async function buildLines(
     where: { id: { in: [...new Set(lines.map((line) => line.productId))] } },
     select: { id: true, sku: true, title: true, cost: true, warrantyMonths: true, trackingType: true, soldInFractions: true, stockAvailable: true, isDeleted: true },
   })
-  const byId = new Map(products.map((product) => [product.id, product]))
-  const trackingTypeOf = (productId: string) => trackingTypesBefore.get(productId) ?? byId.get(productId)?.trackingType
-  const serial = lines.filter((line) => trackingTypeOf(line.productId) === "serial").map((line) => line.productId)
-  const twice = serial.find((productId, index) => serial.indexOf(productId) !== index)
-  if (twice) throw new BadRequestError(`${byId.get(twice)!.sku} is tracked by serial number: put all of it on one line`)
+  const productsById = new Map(products.map((product) => [product.id, product]))
+  const trackingTypeOf = (productId: string) => trackingTypesBefore.get(productId) ?? productsById.get(productId)?.trackingType
+  const serialProductIds = lines.filter((line) => trackingTypeOf(line.productId) === "serial").map((line) => line.productId)
+  const repeatedProductId = serialProductIds.find((productId, index) => serialProductIds.indexOf(productId) !== index)
+  if (repeatedProductId) throw new BadRequestError(`${productsById.get(repeatedProductId)!.sku} is tracked by serial number: put all of it on one line`)
   const shortages = stockShortages(quantitiesByProduct(lines), products)
   if (shortages.length > 0) throw new InsufficientStockError(shortages)
 
@@ -45,7 +50,7 @@ export async function buildLines(
   const taxRate = new Prisma.Decimal(vatRate)
   return lines.map((line, index) => {
     const lineNo = index + 1
-    const product = byId.get(line.productId)
+    const product = productsById.get(line.productId)
     if (!product || product.isDeleted) throw new BadRequestError(`Line ${lineNo}: product ${line.productId} doesn't exist or is deleted`)
     const warranty = lineWarranty(line.warranty, { productMonths: product.warrantyMonths, faultyEndsAt, day })
     if ("problem" in warranty) throw new BadRequestError(`Line ${lineNo} (${product.sku}): ${warranty.problem}`, { fields: { lines: warranty.problem } })
@@ -62,7 +67,7 @@ export function currentLines(tx: Tx, invoiceId: number) {
 }
 
 /** The fee's columns and the invoice's totals (warrantyInvoiceTotals): VAT at the settings' rate, or 0 without VAT. */
-export function feePricing(lines: Parameters<typeof warrantyInvoiceTotals>[0], fee: Prisma.Decimal | null, addVat: boolean, vatRate: number) {
+export function feePricing(lines: LineAmounts[], fee: Prisma.Decimal | null, addVat: boolean, vatRate: number) {
   const taxRate = new Prisma.Decimal(addVat ? vatRate : 0)
   return { serviceCharge: fee, serviceTaxRate: fee === null ? null : taxRate, ...warrantyInvoiceTotals(lines, fee, taxRate) }
 }

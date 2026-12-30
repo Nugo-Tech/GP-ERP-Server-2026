@@ -6,6 +6,21 @@ import { quotationTotals, serviceTotals, type LineAmounts } from "#money/lineAmo
 // technical team's review (step 16) can change it cheaply. Plain functions with no database access, so
 // warranty-invoices.rules.test.ts can check them directly.
 
+/** Not cancelled and not finalized: a claim has at most one invoice that isn't cancelled (Invoice_warrantyClaimId_live_key). */
+export const OPEN_STATUSES = ["draft", "paymentConfirmed", "creditConfirmed"] as const satisfies readonly InvoiceStatus[]
+export const LIVE_STATUSES = [...OPEN_STATUSES, "finalized"] as const satisfies readonly InvoiceStatus[]
+
+/**
+ * Which status each action needs: draft → confirmed (payment or credit) → finalized (canFinalize in
+ * repair-invoices.rules.ts); undo goes back to draft.
+ */
+export const ALLOWED_FROM = {
+  edit: ["draft"],
+  confirm: ["draft"],
+  undoConfirmation: ["paymentConfirmed", "creditConfirmed"],
+  cancel: LIVE_STATUSES,
+} as const satisfies Record<string, readonly InvoiceStatus[]>
+
 /**
  * Its totals: the replacement lines (0.00 each, so they add nothing but are summed as sales lines are) plus the fee,
  * when there is one, with VAT as a service charge (`serviceTotals`; rate 0 when no VAT is added). No new rounding.
@@ -35,6 +50,8 @@ export interface WarrantyFacts {
   faultyEndsAt: Date | null // when the faulty unit's warranty ends; null when the system doesn't know
   day: Date // today, in the company's timezone
 }
+
+const isoDay = (day: Date) => day.toISOString().slice(0, 10)
 
 /**
  * The line's warranty columns for the choice, or why it can't be had (D24): the rest needs a faulty unit's warranty
@@ -69,21 +86,6 @@ export function warrantyEnd(line: { warrantyChoice: WarrantyChoice; warrantyMont
   return line.warrantyMonths > 0 ? addMonths(day, line.warrantyMonths) : null
 }
 
-/** Not cancelled and not finalized: a claim has at most one invoice that isn't cancelled (Invoice_warrantyClaimId_live_key). */
-export const OPEN_STATUSES = ["draft", "paymentConfirmed", "creditConfirmed"] as const satisfies readonly InvoiceStatus[]
-export const LIVE_STATUSES = [...OPEN_STATUSES, "finalized"] as const satisfies readonly InvoiceStatus[]
-
-/**
- * Which status each action needs: draft → confirmed (payment or credit) → finalized (canFinalize in
- * repair-invoices.rules.ts); undo goes back to draft.
- */
-export const ALLOWED_FROM = {
-  edit: ["draft"],
-  confirm: ["draft"],
-  undoConfirmation: ["paymentConfirmed", "creditConfirmed"],
-  cancel: LIVE_STATUSES,
-} as const satisfies Record<string, readonly InvoiceStatus[]>
-
 /**
  * Whether saving changes the fee, a guard (WARRANTY_INVOICES.CHANGE_FEE, D27): a fee other than `keptFee` (the
  * invoice's, else the claim's; so also removing or adding one), or, on a fee, VAT added or not other than `keptVat`.
@@ -95,5 +97,3 @@ export function changesFee(fee: Prisma.Decimal | null | undefined, keptFee: Pris
   if (!sameFee) return true
   return after !== null && addVat !== undefined && addVat !== keptVat
 }
-
-const isoDay = (day: Date) => day.toISOString().slice(0, 10)

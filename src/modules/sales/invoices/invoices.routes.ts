@@ -1,8 +1,8 @@
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod"
 import { readRequestKey } from "#http/requestKey.js"
 import { actorOf } from "#security/auth.plugin.js"
-import { dropdownUserList } from "#modules/admin/dropdowns/dropdowns.schema.js"
 import { rejectBody } from "#modules/admin/approvals/approvals.schema.js"
+import { dropdownUserList } from "#modules/admin/dropdowns/dropdowns.schema.js"
 import {
   cancelInvoiceBody,
   createDirectInvoiceBody,
@@ -21,12 +21,10 @@ import {
   setItemPreparerBody,
   updateInvoiceBody,
 } from "./invoices.schema.js"
+import { approveCancel, cancelInvoice, clearCancelRequest } from "./invoices.service.cancel.js"
 import { assertMayFindInvoices, FIND_INVOICE_PERMISSIONS, findInvoices } from "./invoices.service.find.js"
 import { releaseSerial, scanSerial } from "./invoices.service.serials.js"
 import {
-  approveCancel,
-  cancelInvoice,
-  clearCancelRequest,
   createDirectInvoice,
   createInvoice,
   finalizeInvoice,
@@ -173,6 +171,39 @@ const routes: FastifyPluginAsyncZod = async (app) => {
   )
 
   app.post(
+    "/:id/serials/scan",
+    {
+      schema: {
+        params: invoiceIdParams,
+        body: scanSerialBody,
+        response: { 200: scanSerialResult },
+        description:
+          "Drafts only: picks the scanned unit (or a pallet's units) in `warehouseId` for its line. 404 `SERIAL_NOT_FOUND`, 409 " +
+          "`SERIAL_NOT_AVAILABLE` with the reason (the invoice's units are in another warehouse, another product, already scanned, " +
+          "on another invoice, not in stock, in another warehouse, line full).",
+      },
+      config: { permission: "INVOICES.ADD_SERIALS" },
+    },
+    (req) => scanSerial(req.params.id, req.body, actorOf(req)),
+  )
+
+  app.post(
+    "/:id/item-preparer",
+    {
+      schema: {
+        params: invoiceIdParams,
+        body: setItemPreparerBody,
+        response: { 200: invoice },
+        description:
+          "Sets or changes who prepared the goods, which makes the invoice prepared. Drafts and prepared ones only (409 " +
+          "`INVOICE_NOT_DRAFT`, `INVOICE_CANCEL_REQUESTED`); every serial-tracked unit must be scanned (409 `SERIALS_MISSING`).",
+      },
+      config: { permission: "INVOICES.SET_PREPARER" },
+    },
+    (req) => setItemPreparer(req.params.id, req.body.userId, actorOf(req)),
+  )
+
+  app.post(
     "/:id/finalize",
     {
       schema: {
@@ -190,19 +221,18 @@ const routes: FastifyPluginAsyncZod = async (app) => {
   )
 
   app.post(
-    "/:id/item-preparer",
+    "/:id/delivery-note",
     {
       schema: {
         params: invoiceIdParams,
-        body: setItemPreparerBody,
         response: { 200: invoice },
         description:
-          "Sets or changes who prepared the goods, which makes the invoice prepared. Drafts and prepared ones only (409 " +
-          "`INVOICE_NOT_DRAFT`, `INVOICE_CANCEL_REQUESTED`); every serial-tracked unit must be scanned (409 `SERIALS_MISSING`).",
+          "Makes a new draft delivery note for a finalized invoice whose note was cancelled; nothing moves and the invoice's " +
+          "status doesn't change. 409 `INVOICE_NOT_FINALIZED`, `DELIVERY_NOTE_EXISTS`, `INVOICE_CANCEL_REQUESTED`, `INVOICE_IMPORTED`.",
       },
-      config: { permission: "INVOICES.SET_PREPARER" },
+      config: { permission: "INVOICES.CREATE_DELIVERY_NOTE" },
     },
-    (req) => setItemPreparer(req.params.id, req.body.userId, actorOf(req)),
+    (req) => makeNewDeliveryNote(req.params.id, actorOf(req)),
   )
 
   app.post(
@@ -264,38 +294,6 @@ const routes: FastifyPluginAsyncZod = async (app) => {
       config: { permission: "INVOICES.CANCEL" },
     },
     (req) => clearCancelRequest(req.params.id, actorOf(req), "withdraw"),
-  )
-
-  app.post(
-    "/:id/delivery-note",
-    {
-      schema: {
-        params: invoiceIdParams,
-        response: { 200: invoice },
-        description:
-          "Makes a new draft delivery note for a finalized invoice whose note was cancelled; nothing moves and the invoice's " +
-          "status doesn't change. 409 `INVOICE_NOT_FINALIZED`, `DELIVERY_NOTE_EXISTS`, `INVOICE_CANCEL_REQUESTED`, `INVOICE_IMPORTED`.",
-      },
-      config: { permission: "INVOICES.CREATE_DELIVERY_NOTE" },
-    },
-    (req) => makeNewDeliveryNote(req.params.id, actorOf(req)),
-  )
-
-  app.post(
-    "/:id/serials/scan",
-    {
-      schema: {
-        params: invoiceIdParams,
-        body: scanSerialBody,
-        response: { 200: scanSerialResult },
-        description:
-          "Drafts only: picks the scanned unit (or a pallet's units) in `warehouseId` for its line. 404 `SERIAL_NOT_FOUND`, 409 " +
-          "`SERIAL_NOT_AVAILABLE` with the reason (the invoice's units are in another warehouse, another product, already scanned, " +
-          "on another invoice, not in stock, in another warehouse, line full).",
-      },
-      config: { permission: "INVOICES.ADD_SERIALS" },
-    },
-    (req) => scanSerial(req.params.id, req.body, actorOf(req)),
   )
 
   app.delete(

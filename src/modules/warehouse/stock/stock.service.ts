@@ -15,6 +15,8 @@ import type { ListStockMovementsQuery } from "./stock.schema.js"
 //   available = Σ on hand − committed − Σ reserved
 // always holds (checkStock reports any product that breaks it). No other module writes these columns.
 
+type Tx = Prisma.TransactionClient
+
 /**
  * On hand (and reserved) per warehouse, as a product query's `stockLevels` relation: only the warehouses holding some,
  * in id order. Pass the result through withStockOnHand to give it the API's name.
@@ -24,6 +26,178 @@ export const stockLevelsOnHand = {
   select: { warehouseId: true, onHand: true, reserved: true },
   orderBy: { warehouseId: "asc" },
 } satisfies Prisma.Product$stockLevelsArgs
+
+export interface StockChange {
+  productId: string
+  quantity: Prisma.Decimal | number // units moved; only adjust() takes a signed quantity
+}
+
+/** What the movements of one change share: the reason, and the source document (an invoice, a GRN or a stock transfer) with its number. */
+export type StockMovementSource = Pick<
+  Prisma.StockMovementUncheckedCreateInput,
+  "remarks" | "reference" | "invoiceId" | "goodsReceivedNoteId" | "stockTransferId" | "creditNoteId"
+>
+
+export interface StockProblem {
+  productId: string
+  sku: string
+  problem: string
+}
+
+type Figure = "available" | "committed" | "inTransit" | "onHand" | "reserved"
+type Figures = Record<Figure, Prisma.Decimal>
+type Effect = Record<Figure, number>
+
+const none: Effect = { available: 0, committed: 0, inTransit: 0, onHand: 0, reserved: 0 }
+
+/** What one unit of each kind does to the figures (docs/plans/warehouses.md §3). */
+const effects: Record<StockMovementKind, Effect> = {
+  received: { ...none, available: 1, onHand: 1 },
+  committed: { ...none, available: -1, committed: 1 },
+  released: { ...none, available: 1, committed: -1 },
+  issued: { ...none, committed: -1, onHand: -1 },
+  returned: { ...none, available: 1, onHand: 1 },
+  adjusted: { ...none, available: 1, onHand: 1 },
+  imported: { ...none, available: 1, onHand: 1 },
+  reserved: { ...none, available: -1, reserved: 1 },
+  unreserved: { ...none, available: 1, reserved: -1 },
+  reservedForInvoice: { ...none, committed: -1, reserved: 1 },
+  unreservedForInvoice: { ...none, committed: 1, reserved: -1 },
+  sent: { ...none, onHand: -1, reserved: -1, inTransit: 1 },
+  transferReceived: { ...none, available: 1, onHand: 1, inTransit: -1 },
+  receivedForInvoice: { ...none, committed: 1, onHand: 1, inTransit: -1 },
+  unissued: { ...none, committed: 1, onHand: 1 },
+}
+
+type LockedProduct = Awaited<ReturnType<typeof lockProductFigures>>[number]
+type WarehouseLevel = { productId: string; onHand: Prisma.Decimal; reserved: Prisma.Decimal }
+type PlannedMovement = { productId: string; before: Figures; delta: Figures; hasLevel: boolean }
+
+/**
+ * The figure a movement's quantity and balanceAfter are about: on hand in its warehouse when it changes, else
+ * available, else reserved in its warehouse (moving an invoice's stock onto or off a transfer).
+ */
+function shownFigure(effect: Effect): "onHand" | "available" | "reserved" {
+  if (effect.onHand !== 0) return "onHand"
+  if (effect.available !== 0) return "available"
+  return "reserved"
+}
+
+/** Locks the products in id order (the order invoices and GRNs lock them in, so two documents can't deadlock) and reads their figures. */
+function lockProductFigures(tx: Tx, ids: readonly string[]) {
+  return tx.$queryRaw<{ id: string; sku: string; soldInFractions: boolean; stockAvailable: Prisma.Decimal; stockCommitted: Prisma.Decimal; stockInTransit: Prisma.Decimal }[]>`
+    SELECT id, sku, "soldInFractions", "stockAvailable", "stockCommitted", "stockInTransit" FROM "Product"
+    WHERE id IN (${Prisma.join(ids)}) ORDER BY id FOR UPDATE`
+}
+
+/** What moving `quantity` does to one product's figures, and each figure it would take below zero. */
+function planMovement(product: LockedProduct, quantity: Prisma.Decimal, level: WarehouseLevel | undefined, effect: Effect, warehouseName: string) {
+  const before: Figures = {
+    available: product.stockAvailable,
+    committed: product.stockCommitted,
+    inTransit: product.stockInTransit,
+    onHand: level?.onHand ?? NO_QUANTITY,
+    reserved: level?.reserved ?? NO_QUANTITY,
+  }
+  const delta: Figures = {
+    available: quantity.mul(effect.available),
+    committed: quantity.mul(effect.committed),
+    inTransit: quantity.mul(effect.inTransit),
+    onHand: quantity.mul(effect.onHand),
+    reserved: quantity.mul(effect.reserved),
+  }
+  // Free = on hand − reserved: what may leave the warehouse or be reserved, so reserved goods never go elsewhere.
+  const checkedFigures = [
+    { name: "available", before: before.available, delta: delta.available },
+    { name: "committed", before: before.committed, delta: delta.committed },
+    { name: "in transit", before: before.inTransit, delta: delta.inTransit },
+    { name: `reserved in ${warehouseName}`, before: before.reserved, delta: delta.reserved },
+    { name: `free in ${warehouseName} (on hand − reserved)`, before: before.onHand.sub(before.reserved), delta: delta.onHand.sub(delta.reserved) },
+  ]
+  const shortfalls: StockShortfall[] = checkedFigures
+    .filter((figure) => figure.before.add(figure.delta).isNegative())
+    .map((figure) => ({ productId: product.id, sku: product.sku, figure: figure.name, has: figure.before.toNumber(), needed: figure.delta.neg().toNumber() }))
+  return { productId: product.id, before, delta, hasLevel: level !== undefined, shortfalls }
+}
+
+/**
+ * Writes one product's new figures: the warehouse first, then the product, because changing the product's figures sends
+ * the live stock event (migration 20261204190000_stock_transfers), which reads on hand and reserved per warehouse as
+ * they are at that moment.
+ */
+async function writeFigures(tx: Tx, warehouseId: number | null, { productId, delta, hasLevel }: PlannedMovement, actorId: string | null, now: Date) {
+  // Not an upsert: Postgres checks StockLevel's CHECKs on the row an INSERT … ON CONFLICT would insert, so taking
+  // stock out of an existing row would fail. A new row only ever receives (a shortfall was refused before).
+  if (warehouseId !== null && hasLevel) {
+    await tx.stockLevel.update({
+      where: { productId_warehouseId: { productId, warehouseId } },
+      data: { onHand: { increment: delta.onHand }, reserved: { increment: delta.reserved }, modifiedBy: actorId, modifiedAt: now },
+    })
+  } else if (warehouseId !== null) {
+    await tx.stockLevel.create({ data: { productId, warehouseId, onHand: delta.onHand, createdBy: actorId } })
+  }
+  // Every kind changes at least one of these, so the stock version and the live event always follow.
+  await tx.product.update({
+    where: { id: productId },
+    data: {
+      stockAvailable: { increment: delta.available },
+      stockCommitted: { increment: delta.committed },
+      stockInTransit: { increment: delta.inTransit },
+    },
+  })
+}
+
+/**
+ * Applies one kind of movement to each product, in the caller's transaction, and records a StockMovement each.
+ * Products are locked, then every figure is checked: if any would go below zero, or on hand in the warehouse below what
+ * is reserved there, nothing is changed (409 NOT_ENOUGH_STOCK). So no movement takes stock that is on a transfer. Zero
+ * quantities are skipped. A fraction of a product that isn't sold in fractions is refused, whichever document let it
+ * through.
+ */
+async function move(
+  tx: Tx,
+  kind: keyof typeof effects,
+  warehouseId: number | null,
+  changes: readonly StockChange[],
+  source: StockMovementSource,
+  actor: Actor | null, // null: an import from the old system, made by no user
+) {
+  const moved = changes.map(({ productId, quantity }) => ({ productId, quantity: new Prisma.Decimal(quantity) })).filter((change) => !change.quantity.isZero())
+  if (moved.length === 0) return
+  if (kind !== "adjusted" && moved.some((change) => change.quantity.isNegative())) throw new Error(`A ${kind} movement takes positive quantities`)
+  const ids = [...new Set(moved.map((change) => change.productId))]
+  if (ids.length !== moved.length) throw new Error("A product is listed twice in one stock movement")
+
+  const products = await lockProductFigures(tx, ids)
+  const missingId = ids.find((id) => !products.some((product) => product.id === id))
+  if (missingId) throw new NotFoundError("Product", missingId)
+  const levels =
+    warehouseId === null
+      ? []
+      : await tx.stockLevel.findMany({ where: { warehouseId, productId: { in: ids } }, select: { productId: true, onHand: true, reserved: true } })
+  const warehouse = warehouseId === null ? null : await tx.warehouse.findUniqueOrThrow({ where: { id: warehouseId }, select: { name: true } })
+
+  const effect = effects[kind]
+  const planned = products.map((product) => {
+    const { quantity } = moved.find((change) => change.productId === product.id)!
+    assertQuantityFits(product, quantity)
+    const level = levels.find((warehouseLevel) => warehouseLevel.productId === product.id)
+    return planMovement(product, quantity, level, effect, warehouse?.name ?? "no warehouse")
+  })
+  const shortfalls = planned.flatMap((movement) => movement.shortfalls)
+  if (shortfalls.length > 0) throw new NotEnoughStockError(shortfalls)
+
+  const now = new Date()
+  const createdBy = actor?.id ?? null
+  const shown = shownFigure(effect)
+  const movements: Prisma.StockMovementCreateManyInput[] = []
+  for (const movement of planned) {
+    await writeFigures(tx, warehouseId, movement, createdBy, now)
+    const { productId, before, delta } = movement
+    movements.push({ ...source, kind, warehouseId, productId, quantity: delta[shown], balanceAfter: before[shown].add(delta[shown]), createdBy })
+  }
+  await tx.stockMovement.createMany({ data: movements })
+}
 
 /** A product read with `stockLevels: stockLevelsOnHand`, with them as `stockOnHand` (modules/warehouse/stock/stock.schema.ts). */
 export function withStockOnHand<T extends { stockLevels: { warehouseId: number; onHand: Prisma.Decimal; reserved: Prisma.Decimal }[] }>({ stockLevels, ...product }: T) {
@@ -70,18 +244,54 @@ export function listStockMovements({ productId, ...page }: ListStockMovementsQue
   )
 }
 
-export interface StockChange {
-  productId: string
-  quantity: Prisma.Decimal | number // units moved; only adjust() takes a signed quantity
+/**
+ * The products whose figures break the rule of the stock model (§3): available isn't on hand − committed − reserved,
+ * in transit isn't what open transfer lines have sent and not received, or more units are recorded with the company than
+ * its stock. Empty when stock is right. `productIds` limits the check to those products.
+ */
+export async function checkStock(productIds?: readonly string[], reader: Tx | typeof db = db): Promise<StockProblem[]> {
+  const productFilter = productIds?.length ? Prisma.sql`AND p.id IN (${Prisma.join(productIds)})` : Prisma.empty
+  const figures = await reader.$queryRaw<
+    { productId: string; sku: string; available: Prisma.Decimal; committed: Prisma.Decimal; inTransit: Prisma.Decimal; onHand: Prisma.Decimal; reserved: Prisma.Decimal; travelling: Prisma.Decimal }[]
+  >`
+    SELECT p.id AS "productId", p.sku, p."stockAvailable" AS available, p."stockCommitted" AS committed,
+           p."stockInTransit" AS "inTransit", COALESCE(o."onHand", 0) AS "onHand", COALESCE(o.reserved, 0) AS reserved,
+           COALESCE(t.travelling, 0) AS travelling
+    FROM "Product" p
+    LEFT JOIN (SELECT "productId", SUM("onHand") AS "onHand", SUM(reserved) AS reserved FROM "StockLevel" GROUP BY "productId") o
+      ON o."productId" = p.id
+    LEFT JOIN (
+      SELECT "productId", SUM("sentQuantity" - "receivedQuantity") AS travelling FROM "StockTransferItem" WHERE NOT "isDeleted" GROUP BY "productId"
+    ) t ON t."productId" = p.id
+    WHERE (p."stockAvailable" <> COALESCE(o."onHand", 0) - p."stockCommitted" - COALESCE(o.reserved, 0)
+       OR p."stockInTransit" <> COALESCE(t.travelling, 0)) ${productFilter}
+    ORDER BY p.id`
+  // A product can't have more units with the company than stock (on hand anywhere and in transit): units carry no
+  // reliable warehouse, so this is counted per product (docs/plans/serial-numbers.md §C).
+  const crowded = await reader.$queryRaw<{ productId: string; sku: string; units: number; stock: Prisma.Decimal }[]>`
+    SELECT p.id AS "productId", p.sku, u.units::int AS units, COALESCE(o."onHand", 0) + p."stockInTransit" AS stock
+    FROM "Product" p
+    JOIN (SELECT "productId", COUNT(*) AS units FROM "SerialItem" WHERE "warehouseId" IS NOT NULL AND NOT "isDeleted" GROUP BY "productId") u
+      ON u."productId" = p.id
+    LEFT JOIN (SELECT "productId", SUM("onHand") AS "onHand" FROM "StockLevel" GROUP BY "productId") o ON o."productId" = p.id
+    WHERE u.units > COALESCE(o."onHand", 0) + p."stockInTransit" ${productFilter}
+    ORDER BY p.id`
+  return [
+    ...figures.map(({ productId, sku, available, committed, inTransit, onHand, reserved, travelling }) => ({
+      productId,
+      sku,
+      problem:
+        !inTransit.eq(travelling)
+          ? `${inTransit} in transit, but stock transfers have ${travelling} sent and not received`
+          : `${available} available, but ${onHand} on hand − ${committed} committed − ${reserved} reserved = ${onHand.sub(committed).sub(reserved)}`,
+    })),
+    ...crowded.map(({ productId, sku, units, stock }) => ({
+      productId,
+      sku,
+      problem: `${units} units recorded with the company, but only ${stock} in stock (on hand and in transit)`,
+    })),
+  ]
 }
-
-/** What the movements of one change share: the reason, and the source document (an invoice, a GRN or a stock transfer) with its number. */
-export type StockMovementSource = Pick<
-  Prisma.StockMovementUncheckedCreateInput,
-  "remarks" | "reference" | "invoiceId" | "goodsReceivedNoteId" | "stockTransferId" | "creditNoteId"
->
-
-type Tx = Prisma.TransactionClient
 
 /**
  * Locks the products' rows up front, in id order, before a change that moves them in several steps (per warehouse, or
@@ -169,191 +379,3 @@ export const receiveTransfer = (tx: Tx, warehouseId: number, changes: readonly S
 /** A receipt of a line that moves an invoice's stock: the goods arrive in the destination, committed to the invoice again. */
 export const receiveForInvoice = (tx: Tx, warehouseId: number, changes: readonly StockChange[], source: StockMovementSource, actor: Actor) =>
   move(tx, "receivedForInvoice", warehouseId, changes, source, actor)
-
-type Figure = "available" | "committed" | "inTransit" | "onHand" | "reserved"
-type Figures = Record<Figure, Prisma.Decimal>
-type Effect = Record<Figure, number>
-
-const none: Effect = { available: 0, committed: 0, inTransit: 0, onHand: 0, reserved: 0 }
-
-/** What one unit of each kind does to the figures (docs/plans/warehouses.md §3). */
-const effects: Record<StockMovementKind, Effect> = {
-  received: { ...none, available: 1, onHand: 1 },
-  committed: { ...none, available: -1, committed: 1 },
-  released: { ...none, available: 1, committed: -1 },
-  issued: { ...none, committed: -1, onHand: -1 },
-  returned: { ...none, available: 1, onHand: 1 },
-  adjusted: { ...none, available: 1, onHand: 1 },
-  imported: { ...none, available: 1, onHand: 1 },
-  reserved: { ...none, available: -1, reserved: 1 },
-  unreserved: { ...none, available: 1, reserved: -1 },
-  reservedForInvoice: { ...none, committed: -1, reserved: 1 },
-  unreservedForInvoice: { ...none, committed: 1, reserved: -1 },
-  sent: { ...none, onHand: -1, reserved: -1, inTransit: 1 },
-  transferReceived: { ...none, available: 1, onHand: 1, inTransit: -1 },
-  receivedForInvoice: { ...none, committed: 1, onHand: 1, inTransit: -1 },
-  unissued: { ...none, committed: 1, onHand: 1 },
-}
-
-/**
- * The figure a movement's quantity and balanceAfter are about: on hand in its warehouse when it changes, else
- * available, else reserved in its warehouse (moving an invoice's stock onto or off a transfer).
- */
-function shownFigure(effect: Effect): "onHand" | "available" | "reserved" {
-  return effect.onHand !== 0 ? "onHand" : effect.available !== 0 ? "available" : "reserved"
-}
-
-/**
- * Applies one kind of movement to each product, in the caller's transaction, and records a StockMovement each.
- * Products are locked in id order (the order invoices and GRNs lock them in, so two documents can't deadlock), then
- * every figure is checked: if any would go below zero, or on hand in the warehouse below what is reserved there, nothing
- * is changed (409 NOT_ENOUGH_STOCK). So no movement takes stock that is on a transfer. Zero quantities are skipped. A
- * fraction of a product that isn't sold in fractions is refused, whichever document let it through.
- */
-async function move(
-  tx: Tx,
-  kind: keyof typeof effects,
-  warehouseId: number | null,
-  changes: readonly StockChange[],
-  source: StockMovementSource,
-  actor: Actor | null, // null: an import from the old system, made by no user
-) {
-  const moved = changes.map(({ productId, quantity }) => ({ productId, quantity: new Prisma.Decimal(quantity) })).filter((change) => !change.quantity.isZero())
-  if (moved.length === 0) return
-  if (kind !== "adjusted" && moved.some((change) => change.quantity.isNegative())) throw new Error(`A ${kind} movement takes positive quantities`)
-  const ids = [...new Set(moved.map((change) => change.productId))]
-  if (ids.length !== moved.length) throw new Error("A product is listed twice in one stock movement")
-
-  const products = await tx.$queryRaw<{ id: string; sku: string; soldInFractions: boolean; stockAvailable: Prisma.Decimal; stockCommitted: Prisma.Decimal; stockInTransit: Prisma.Decimal }[]>`
-    SELECT id, sku, "soldInFractions", "stockAvailable", "stockCommitted", "stockInTransit" FROM "Product"
-    WHERE id IN (${Prisma.join(ids)}) ORDER BY id FOR UPDATE`
-  const missing = ids.find((id) => !products.some((product) => product.id === id))
-  if (missing) throw new NotFoundError("Product", missing)
-  const levels =
-    warehouseId === null
-      ? []
-      : await tx.stockLevel.findMany({ where: { warehouseId, productId: { in: ids } }, select: { productId: true, onHand: true, reserved: true } })
-  const warehouse = warehouseId === null ? null : await tx.warehouse.findUniqueOrThrow({ where: { id: warehouseId }, select: { name: true } })
-  const where = warehouse?.name ?? "no warehouse"
-
-  const effect = effects[kind]
-  const shortfalls: StockShortfall[] = []
-  const planned = products.map((product) => {
-    const { quantity } = moved.find((change) => change.productId === product.id)!
-    assertQuantityFits(product, quantity)
-    const level = levels.find((row) => row.productId === product.id)
-    const before: Figures = {
-      available: product.stockAvailable,
-      committed: product.stockCommitted,
-      inTransit: product.stockInTransit,
-      onHand: level?.onHand ?? NO_QUANTITY,
-      reserved: level?.reserved ?? NO_QUANTITY,
-    }
-    const delta: Figures = {
-      available: quantity.mul(effect.available),
-      committed: quantity.mul(effect.committed),
-      inTransit: quantity.mul(effect.inTransit),
-      onHand: quantity.mul(effect.onHand),
-      reserved: quantity.mul(effect.reserved),
-    }
-    // Free = on hand − reserved: what may leave the warehouse or be reserved, so reserved goods never go elsewhere.
-    const figures = [
-      { name: "available", before: before.available, delta: delta.available },
-      { name: "committed", before: before.committed, delta: delta.committed },
-      { name: "in transit", before: before.inTransit, delta: delta.inTransit },
-      { name: `reserved in ${where}`, before: before.reserved, delta: delta.reserved },
-      { name: `free in ${where} (on hand − reserved)`, before: before.onHand.sub(before.reserved), delta: delta.onHand.sub(delta.reserved) },
-    ]
-    for (const figure of figures) {
-      if (figure.before.add(figure.delta).isNegative()) {
-        shortfalls.push({ productId: product.id, sku: product.sku, figure: figure.name, has: figure.before.toNumber(), needed: figure.delta.neg().toNumber() })
-      }
-    }
-    return { productId: product.id, before, delta, hasLevel: level !== undefined }
-  })
-  if (shortfalls.length > 0) throw new NotEnoughStockError(shortfalls)
-
-  const now = new Date()
-  const movements: Prisma.StockMovementCreateManyInput[] = []
-  const shown = shownFigure(effect)
-  for (const { productId, before, delta, hasLevel } of planned) {
-    // The warehouse first, then the product: changing the product's figures sends the live stock event (migration
-    // 20261204190000_stock_transfers), which reads on hand and reserved per warehouse as they are at that moment.
-    // Not an upsert: Postgres checks StockLevel's CHECKs on the row an INSERT … ON CONFLICT would insert, so taking
-    // stock out of an existing row would fail. A new row only ever receives (a shortfall was refused above).
-    if (warehouseId !== null && hasLevel) {
-      await tx.stockLevel.update({
-        where: { productId_warehouseId: { productId, warehouseId } },
-        data: { onHand: { increment: delta.onHand }, reserved: { increment: delta.reserved }, modifiedBy: actor?.id ?? null, modifiedAt: now },
-      })
-    } else if (warehouseId !== null) {
-      await tx.stockLevel.create({ data: { productId, warehouseId, onHand: delta.onHand, createdBy: actor?.id ?? null } })
-    }
-    // Every kind changes at least one of these, so the stock version and the live event always follow.
-    await tx.product.update({
-      where: { id: productId },
-      data: {
-        stockAvailable: { increment: delta.available },
-        stockCommitted: { increment: delta.committed },
-        stockInTransit: { increment: delta.inTransit },
-      },
-    })
-    movements.push({ ...source, kind, warehouseId, productId, quantity: delta[shown], balanceAfter: before[shown].add(delta[shown]), createdBy: actor?.id ?? null })
-  }
-  await tx.stockMovement.createMany({ data: movements })
-}
-
-export interface StockProblem {
-  productId: string
-  sku: string
-  problem: string
-}
-
-/**
- * The products whose figures break the rule of the stock model (§3): available isn't on hand − committed − reserved,
- * in transit isn't what open transfer lines have sent and not received, or more units are recorded with the company than
- * its stock. Empty when stock is right. `productIds` limits the check to those products.
- */
-export async function checkStock(productIds?: readonly string[], reader: Tx | typeof db = db): Promise<StockProblem[]> {
-  const only = productIds?.length ? Prisma.sql`AND p.id IN (${Prisma.join(productIds)})` : Prisma.empty
-  const figures = await reader.$queryRaw<
-    { productId: string; sku: string; available: Prisma.Decimal; committed: Prisma.Decimal; inTransit: Prisma.Decimal; onHand: Prisma.Decimal; reserved: Prisma.Decimal; travelling: Prisma.Decimal }[]
-  >`
-    SELECT p.id AS "productId", p.sku, p."stockAvailable" AS available, p."stockCommitted" AS committed,
-           p."stockInTransit" AS "inTransit", COALESCE(o."onHand", 0) AS "onHand", COALESCE(o.reserved, 0) AS reserved,
-           COALESCE(t.travelling, 0) AS travelling
-    FROM "Product" p
-    LEFT JOIN (SELECT "productId", SUM("onHand") AS "onHand", SUM(reserved) AS reserved FROM "StockLevel" GROUP BY "productId") o
-      ON o."productId" = p.id
-    LEFT JOIN (
-      SELECT "productId", SUM("sentQuantity" - "receivedQuantity") AS travelling FROM "StockTransferItem" WHERE NOT "isDeleted" GROUP BY "productId"
-    ) t ON t."productId" = p.id
-    WHERE (p."stockAvailable" <> COALESCE(o."onHand", 0) - p."stockCommitted" - COALESCE(o.reserved, 0)
-       OR p."stockInTransit" <> COALESCE(t.travelling, 0)) ${only}
-    ORDER BY p.id`
-  // A product can't have more units with the company than stock (on hand anywhere and in transit): units carry no
-  // reliable warehouse, so this is counted per product (docs/plans/serial-numbers.md §C).
-  const crowded = await reader.$queryRaw<{ productId: string; sku: string; units: number; stock: Prisma.Decimal }[]>`
-    SELECT p.id AS "productId", p.sku, u.units::int AS units, COALESCE(o."onHand", 0) + p."stockInTransit" AS stock
-    FROM "Product" p
-    JOIN (SELECT "productId", COUNT(*) AS units FROM "SerialItem" WHERE "warehouseId" IS NOT NULL AND NOT "isDeleted" GROUP BY "productId") u
-      ON u."productId" = p.id
-    LEFT JOIN (SELECT "productId", SUM("onHand") AS "onHand" FROM "StockLevel" GROUP BY "productId") o ON o."productId" = p.id
-    WHERE u.units > COALESCE(o."onHand", 0) + p."stockInTransit" ${only}
-    ORDER BY p.id`
-  return [
-    ...figures.map(({ productId, sku, available, committed, inTransit, onHand, reserved, travelling }) => ({
-      productId,
-      sku,
-      problem:
-        !inTransit.eq(travelling)
-          ? `${inTransit} in transit, but stock transfers have ${travelling} sent and not received`
-          : `${available} available, but ${onHand} on hand − ${committed} committed − ${reserved} reserved = ${onHand.sub(committed).sub(reserved)}`,
-    })),
-    ...crowded.map(({ productId, sku, units, stock }) => ({
-      productId,
-      sku,
-      problem: `${units} units recorded with the company, but only ${stock} in stock (on hand and in transit)`,
-    })),
-  ]
-}

@@ -15,6 +15,56 @@ const amount = money.refine((value) => value.gte(0), "Must be 0 or more").refine
 
 export const repairQuotationIdParams = z.object({ id: intId })
 
+export const repairQuotationIdsQuery = z.object({
+  ids: z
+    .string()
+    .regex(/^[1-9]\d*(,[1-9]\d*)*$/, "Comma-separated quotation ids")
+    .transform((list) => [...new Set(list.split(",").map(Number))])
+    .pipe(z.array(z.number().int().max(2147483647)).max(100))
+    .describe("Comma-separated quotation ids, at most 100 (ids of other quotations are left out)"),
+})
+
+export const listRepairQuotationsQuery = pageQuery
+  .extend({
+    limit: documentListLimit,
+    q: searchText
+      .optional()
+      .describe("Every word (3+ characters) must match part of the quotation number, the repair or note number, or the customer's code or name"),
+    since: dateOnly.optional().describe("Created on or after this day (UTC), plus every older one still open (active, expired or confirmed): a list's usual window"),
+    status: quotationStatus.optional(),
+  })
+  .refine(...onlySearchesAbove100)
+
+const repairQuotationFields = z.object({
+  customerId: customerId.describe("Who will pay. Left out on create: the note's customer (a non-GP note has none: required)"),
+  quotationDate: dateOnly.describe("Today when left out on create"),
+  validUntil: dateOnly.nullable(),
+  notes: text(2000).nullable().describe("Internal, not printed"),
+  terms: text(5000).nullable().describe("Printed on the quotation"),
+  serviceCharge: amount.describe("Without VAT. Left out on create: the repair's (required while the repair has none)"),
+  prices: z
+    .array(partPriceInput)
+    .max(100)
+    .refine((prices) => new Set(prices.map((price) => price.productId)).size === prices.length, "Each product once")
+    .describe("Prices of the repair's spare parts to set. A part left out keeps its price (on create, or a new part: its product's)"),
+})
+
+export const createRepairQuotationBody = repairQuotationFields.extend({
+  repairId: intId.describe("A repair in progress or completed, without an open quotation or an invoice that isn't cancelled"),
+  customerId: repairQuotationFields.shape.customerId.optional(),
+  quotationDate: repairQuotationFields.shape.quotationDate.optional(),
+  validUntil: repairQuotationFields.shape.validUntil.default(null),
+  notes: repairQuotationFields.shape.notes.default(null),
+  terms: repairQuotationFields.shape.terms.default(null),
+  serviceCharge: repairQuotationFields.shape.serviceCharge.optional(),
+  prices: repairQuotationFields.shape.prices.default([]),
+})
+
+// From the fields without defaults (see the pitfall in AGENTS.md).
+export const updateRepairQuotationBody = repairQuotationFields.partial()
+
+export const cancelRepairQuotationBody = z.object({ reason: text(500).describe("Why it is cancelled") })
+
 const person = z.object({ id: z.string(), name: z.string() })
 
 // What a repair's and a warranty claim's quotation both show in a list row (warranty-quotations.schema.ts adds the claim).
@@ -99,56 +149,6 @@ export const repairQuotation = repairQuotationSummary.extend({
 export const repairQuotationPage = pageResult(repairQuotationSummary)
 
 export const repairQuotationSummaryList = z.array(repairQuotationSummary)
-
-export const repairQuotationIdsQuery = z.object({
-  ids: z
-    .string()
-    .regex(/^[1-9]\d*(,[1-9]\d*)*$/, "Comma-separated quotation ids")
-    .transform((list) => [...new Set(list.split(",").map(Number))])
-    .pipe(z.array(z.number().int().max(2147483647)).max(100))
-    .describe("Comma-separated quotation ids, at most 100 (ids of other quotations are left out)"),
-})
-
-export const listRepairQuotationsQuery = pageQuery
-  .extend({
-    limit: documentListLimit,
-    q: searchText
-      .optional()
-      .describe("Every word (3+ characters) must match part of the quotation number, the repair or note number, or the customer's code or name"),
-    since: dateOnly.optional().describe("Created on or after this day (UTC), plus every older one still open (active, expired or confirmed): a list's usual window"),
-    status: quotationStatus.optional(),
-  })
-  .refine(...onlySearchesAbove100)
-
-const repairQuotationFields = z.object({
-  customerId: customerId.describe("Who will pay. Left out on create: the note's customer (a non-GP note has none: required)"),
-  quotationDate: dateOnly.describe("Today when left out on create"),
-  validUntil: dateOnly.nullable(),
-  notes: text(2000).nullable().describe("Internal, not printed"),
-  terms: text(5000).nullable().describe("Printed on the quotation"),
-  serviceCharge: amount.describe("Without VAT. Left out on create: the repair's (required while the repair has none)"),
-  prices: z
-    .array(partPriceInput)
-    .max(100)
-    .refine((prices) => new Set(prices.map((price) => price.productId)).size === prices.length, "Each product once")
-    .describe("Prices of the repair's spare parts to set. A part left out keeps its price (on create, or a new part: its product's)"),
-})
-
-export const createRepairQuotationBody = repairQuotationFields.extend({
-  repairId: intId.describe("A repair in progress or completed, without an open quotation or an invoice that isn't cancelled"),
-  customerId: repairQuotationFields.shape.customerId.optional(),
-  quotationDate: repairQuotationFields.shape.quotationDate.optional(),
-  validUntil: repairQuotationFields.shape.validUntil.default(null),
-  notes: repairQuotationFields.shape.notes.default(null),
-  terms: repairQuotationFields.shape.terms.default(null),
-  serviceCharge: repairQuotationFields.shape.serviceCharge.optional(),
-  prices: repairQuotationFields.shape.prices.default([]),
-})
-
-// From the fields without defaults (see the pitfall in AGENTS.md).
-export const updateRepairQuotationBody = repairQuotationFields.partial()
-
-export const cancelRepairQuotationBody = z.object({ reason: text(500).describe("Why it is cancelled") })
 
 export type ListRepairQuotationsQuery = z.infer<typeof listRepairQuotationsQuery>
 export type CreateRepairQuotationBody = z.infer<typeof createRepairQuotationBody>

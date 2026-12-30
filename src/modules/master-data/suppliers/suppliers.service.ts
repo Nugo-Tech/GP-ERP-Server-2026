@@ -1,15 +1,16 @@
-import { db } from "#core/db.js";
-import type { Prisma } from "#generated/prisma/client.js";
-import { NotFoundError } from "#http/errors.js";
-import { type SyncQuery, paginate, selectOf, syncWindow } from "#http/pagination.js";
-import type { Actor } from "#security/auth.plugin.js";
+import type { Prisma } from "#generated/prisma/client.js"
+import { db } from "#core/db.js"
+import { NotFoundError } from "#http/errors.js"
+import { type SyncQuery, paginate, selectOf, syncWindow } from "#http/pagination.js"
+import type { Actor } from "#security/auth.plugin.js"
 import type { CreateSupplierBody, ListSuppliersQuery, UpdateSupplierBody } from "./suppliers.schema.js"
-import { supplierRow } from "./suppliers.schema.js";
+import { supplierRow } from "./suppliers.schema.js"
 
 export function listSuppliers({ q, includeDeleted, ...page }: ListSuppliersQuery) {
-    const where: Prisma.SupplierWhereInput = {
+  const where: Prisma.SupplierWhereInput = {
     ...(q && {
       OR: [
+        { code: { contains: q, mode: "insensitive" } },
         { name: { contains: q, mode: "insensitive" } },
         { email: { contains: q, mode: "insensitive" } },
       ],
@@ -39,19 +40,21 @@ export function listSuppliersByIds(ids: string[]) {
 }
 
 export async function getSupplier(id: string) {
-    const supplier = await db.supplier.findUnique({ where: {id}})
-    if (!supplier) throw new NotFoundError("Customer", id)
-    return supplier
+  const supplier = await db.supplier.findUnique({ where: { id } })
+  if (!supplier) throw new NotFoundError("Supplier", id)
+  return supplier
 }
 
-export async function createSupplier(data: CreateSupplierBody, actor: Actor) {
-    return db.supplier.create({ data: { ...data, createdBy: actor.id }})
+export function createSupplier(body: CreateSupplierBody, actor: Actor) {
+  return db.supplier.create({ data: { ...body, createdBy: actor.id } })
 }
 
-export async function updateSupplier(id: string, data: UpdateSupplierBody, actor: Actor) {
-    return db.supplier.update({ where: { id }, data: { ...data, modifiedBy: actor.id, modifiedAt: new Date() }})
+// Unknown id → Prisma P2025 → 404 (platform/http/error-handler.plugin.ts).
+export function updateSupplier(id: string, body: UpdateSupplierBody, actor: Actor) {
+  return db.supplier.update({ where: { id }, data: { ...body, modifiedBy: actor.id, modifiedAt: new Date() } })
 }
 
+/** A soft delete, so the supplier's history stays. `PATCH { isDeleted: false }` restores it. */
 export async function deleteSupplier(id: string, actor: Actor) {
-    await updateSupplier(id, {isDeleted: true}, actor)
+  await updateSupplier(id, { isDeleted: true }, actor)
 }

@@ -63,6 +63,19 @@ const routes: FastifyPluginAsyncZod = async (app) => {
     (req) => getTroubleshoot(req.params.id),
   )
 
+  app.get(
+    "/:id/email",
+    {
+      schema: {
+        params: troubleshootIdParams,
+        response: { 200: emailDraft },
+        description: "The replacement email as it would be sent now, for the Send Email page (from Confirm Replacement on).",
+      },
+      config: { permission: "TROUBLESHOOTS.SEND_EMAIL" },
+    },
+    (req) => getEmailDraft(req.params.id),
+  )
+
   app.post(
     "/",
     {
@@ -96,21 +109,6 @@ const routes: FastifyPluginAsyncZod = async (app) => {
     (req) => updateTroubleshoot(req.params.id, req.body, actorOf(req)),
   )
 
-  app.delete(
-    "/:id",
-    {
-      schema: {
-        params: troubleshootIdParams,
-        description: "In progress only (409 `TROUBLESHOOT_STATUS` otherwise: cancel it instead). Soft delete.",
-      },
-      config: { permission: "TROUBLESHOOTS.DELETE" },
-    },
-    async (req, reply) => {
-      await deleteTroubleshoot(req.params.id, actorOf(req))
-      return reply.status(204).send()
-    },
-  )
-
   app.post(
     "/:id/confirm-replacement",
     {
@@ -123,19 +121,6 @@ const routes: FastifyPluginAsyncZod = async (app) => {
       config: { permission: "TROUBLESHOOTS.CONFIRM_REPLACEMENT" },
     },
     (req) => confirmReplacement(req.params.id, req.body.manufacturerReference, actorOf(req)),
-  )
-
-  app.get(
-    "/:id/email",
-    {
-      schema: {
-        params: troubleshootIdParams,
-        response: { 200: emailDraft },
-        description: "The replacement email as it would be sent now, for the Send Email page (from Confirm Replacement on).",
-      },
-      config: { permission: "TROUBLESHOOTS.SEND_EMAIL" },
-    },
-    (req) => getEmailDraft(req.params.id),
   )
 
   app.post(
@@ -182,6 +167,21 @@ const routes: FastifyPluginAsyncZod = async (app) => {
       config: { permission: "TROUBLESHOOTS.CANCEL" },
     },
     (req) => cancelTroubleshoot(req.params.id, req.body.reason, actorOf(req)),
+  )
+
+  app.delete(
+    "/:id",
+    {
+      schema: {
+        params: troubleshootIdParams,
+        description: "In progress only (409 `TROUBLESHOOT_STATUS` otherwise: cancel it instead). Soft delete.",
+      },
+      config: { permission: "TROUBLESHOOTS.DELETE" },
+    },
+    async (req, reply) => {
+      await deleteTroubleshoot(req.params.id, actorOf(req))
+      return reply.status(204).send()
+    },
   )
 }
 

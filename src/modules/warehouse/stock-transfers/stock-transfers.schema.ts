@@ -8,8 +8,6 @@ const productId = z.string().regex(/^PROD\d{6,}$/, "Must be a product id like PR
 // Integer ids: anything above 2^31 − 1 can't exist (and would fail in Prisma, not 404).
 const intId = z.coerce.number().int().positive().max(2147483647)
 
-export const stockTransferIdParams = z.object({ id: intId })
-
 export const stockTransferStatus = z
   .enum(["pending", "approved", "rejected", "inTransit", "completed", "cancelled"])
   .describe(
@@ -17,60 +15,7 @@ export const stockTransferStatus = z
       "first shipment → inTransit; completed once every line is fully sent and received. cancelled: stopped before anything was sent",
   )
 
-const person = z.object({ id: z.string(), name: z.string() })
-
-export const stockTransferItem = z.object({
-  id: z.number().int(),
-  lineNo: z.number().int(),
-  productId: z.string(),
-  product: z.object({ sku: z.string(), title: z.string(), imageUrl: z.string().nullable(), trackingType: z.enum(["quantity", "serial"]) }),
-  quantity,
-  sentQuantity: quantity,
-  receivedQuantity: quantity.describe("In transit = sentQuantity − receivedQuantity"),
-  invoiceId: z.number().int().nullable().describe("The finalized invoice whose committed stock this line moves"),
-  invoice: z.object({ id: z.number().int(), invoiceNumber: z.string().nullable() }).nullable(),
-})
-
-const movedItem = z.object({ id: z.number().int(), stockTransferItemId: z.number().int(), quantity })
-
-/** A shipment or a receipt: who sent or received it, when, and how many of each line. */
-const batch = z.object({
-  id: z.number().int(),
-  remarks: z.string().nullable(),
-  items: z.array(movedItem),
-  creator: person.nullable(),
-  createdAt: z.date(),
-})
-
-// A list row: the transfer without its lines.
-export const stockTransferSummary = z.object({
-  id: z.number().int(),
-  stockTransferNumber: z.string().describe("ST26DEC01000001"),
-  fromWarehouseId: z.number().int().describe("Names from GET /api/v1/warehouses"),
-  toWarehouseId: z.number().int(),
-  status: stockTransferStatus,
-  remarks: z.string().nullable(),
-  cancelReason: z.string().nullable(),
-  cancelledBy: z.string().nullable(),
-  cancelledAt: z.date().nullable(),
-  branchId: z.number().int().describe("The branch of the user who made it; GET /branches has its name"),
-  createdBy: z.string().nullable(),
-  creator: person.nullable(),
-  createdAt: z.date(),
-  modifiedBy: z.string().nullable(),
-  modifiedAt: z.date().nullable(),
-  isDeleted: z.boolean(),
-})
-
-export const stockTransfer = stockTransferSummary.extend({
-  items: z.array(stockTransferItem),
-  shipments: z.array(batch.extend({ shipmentNo: z.number().int() })),
-  receipts: z.array(batch.extend({ receiptNo: z.number().int() })),
-  canceller: person.nullable(),
-  approvals: approvalList,
-})
-
-export const stockTransferPage = pageResult(stockTransferSummary)
+export const stockTransferIdParams = z.object({ id: intId })
 
 export const stockTransferIdsQuery = z.object({
   ids: z
@@ -80,8 +25,6 @@ export const stockTransferIdsQuery = z.object({
     .pipe(z.array(z.number().int().max(2147483647)).max(100))
     .describe("Comma-separated stock transfer ids, at most 100"),
 })
-
-export const stockTransferSummaryList = z.array(stockTransferSummary)
 
 export const listStockTransfersQuery = pageQuery
   .extend({
@@ -149,6 +92,63 @@ const batchBody = z.object({
 
 export const createShipmentBody = batchBody
 export const createReceiptBody = batchBody
+
+const person = z.object({ id: z.string(), name: z.string() })
+
+export const stockTransferItem = z.object({
+  id: z.number().int(),
+  lineNo: z.number().int(),
+  productId: z.string(),
+  product: z.object({ sku: z.string(), title: z.string(), imageUrl: z.string().nullable(), trackingType: z.enum(["quantity", "serial"]) }),
+  quantity,
+  sentQuantity: quantity,
+  receivedQuantity: quantity.describe("In transit = sentQuantity − receivedQuantity"),
+  invoiceId: z.number().int().nullable().describe("The finalized invoice whose committed stock this line moves"),
+  invoice: z.object({ id: z.number().int(), invoiceNumber: z.string().nullable() }).nullable(),
+})
+
+const movedItem = z.object({ id: z.number().int(), stockTransferItemId: z.number().int(), quantity })
+
+/** A shipment or a receipt: who sent or received it, when, and how many of each line. */
+const batch = z.object({
+  id: z.number().int(),
+  remarks: z.string().nullable(),
+  items: z.array(movedItem),
+  creator: person.nullable(),
+  createdAt: z.date(),
+})
+
+// A list row: the transfer without its lines.
+export const stockTransferSummary = z.object({
+  id: z.number().int(),
+  stockTransferNumber: z.string().describe("ST26DEC01000001"),
+  fromWarehouseId: z.number().int().describe("Names from GET /api/v1/warehouses"),
+  toWarehouseId: z.number().int(),
+  status: stockTransferStatus,
+  remarks: z.string().nullable(),
+  cancelReason: z.string().nullable(),
+  cancelledBy: z.string().nullable(),
+  cancelledAt: z.date().nullable(),
+  branchId: z.number().int().describe("The branch of the user who made it; GET /branches has its name"),
+  createdBy: z.string().nullable(),
+  creator: person.nullable(),
+  createdAt: z.date(),
+  modifiedBy: z.string().nullable(),
+  modifiedAt: z.date().nullable(),
+  isDeleted: z.boolean(),
+})
+
+export const stockTransfer = stockTransferSummary.extend({
+  items: z.array(stockTransferItem),
+  shipments: z.array(batch.extend({ shipmentNo: z.number().int() })),
+  receipts: z.array(batch.extend({ receiptNo: z.number().int() })),
+  canceller: person.nullable(),
+  approvals: approvalList,
+})
+
+export const stockTransferSummaryList = z.array(stockTransferSummary)
+
+export const stockTransferPage = pageResult(stockTransferSummary)
 
 export type ListStockTransfersQuery = z.infer<typeof listStockTransfersQuery>
 export type StockTransferItemInput = z.infer<typeof stockTransferItemInput>

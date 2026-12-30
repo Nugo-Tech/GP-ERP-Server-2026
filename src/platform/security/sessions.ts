@@ -63,7 +63,7 @@ export const sessions = {
 
   /** Signs a user out everywhere, optionally keeping one session (the caller's own). */
   async destroyAllForUser(userId: string, { except }: { except?: string } = {}): Promise<void> {
-    await db.session.deleteMany({ where: { userId, id: { not: except ? hash(except) : undefined } } })
+    await db.session.deleteMany({ where: { userId, ...(except && { id: { not: hash(except) } }) } })
   },
 }
 

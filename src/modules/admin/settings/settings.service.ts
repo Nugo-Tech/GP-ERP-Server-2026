@@ -1,5 +1,5 @@
-import { env } from "#config/env.js"
 import type { Setting, VatMethod } from "#generated/prisma/client.js"
+import { env } from "#config/env.js"
 import { cache } from "#cache/cache.js"
 import { db } from "#core/db.js"
 import { BadRequestError } from "#http/errors.js"
@@ -49,19 +49,19 @@ export function getSettings(): Promise<Settings> {
   )
 }
 
-export async function updateSettings(data: UpdateSettingsBody, actor: Actor): Promise<Settings> {
-  // Repair and warranty invoices still charge every part at the company's rate (calculation version 1), so with
-  // perProduct a part would carry a different VAT there than on a sales invoice. Allowed once they follow it
-  // (docs/plans/document-amounts.md).
-  if (data.vatMethod === "perProduct") {
-    throw new BadRequestError("Each product's own VAT rate can't be turned on yet: repair and warranty invoices don't use it")
-  }
-  await getSettings() // make sure the row exists
-  return toSettings(await db.setting.update({ where: { id: 1 }, data: { ...data, modifiedBy: actor.id, modifiedAt: new Date() } }))
-}
-
 /** Today's date in the company timezone, as a @db.Date value. */
 export function today(timezone: string) {
   const day = new Intl.DateTimeFormat("en-CA", { timeZone: timezone }).format(new Date()) // en-CA gives YYYY-MM-DD
   return new Date(`${day}T00:00:00.000Z`)
+}
+
+export async function updateSettings(changes: UpdateSettingsBody, actor: Actor): Promise<Settings> {
+  // Repair and warranty invoices still charge every part at the company's rate (calculation version 1), so with
+  // perProduct a part would carry a different VAT there than on a sales invoice. Allowed once they follow it
+  // (docs/plans/document-amounts.md).
+  if (changes.vatMethod === "perProduct") {
+    throw new BadRequestError("Each product's own VAT rate can't be turned on yet: repair and warranty invoices don't use it")
+  }
+  await getSettings() // make sure the row exists
+  return toSettings(await db.setting.update({ where: { id: 1 }, data: { ...changes, modifiedBy: actor.id, modifiedAt: new Date() } }))
 }

@@ -5,6 +5,14 @@ import type { CreateBranchBody, ListBranchesQuery, UpdateBranchBody } from "./br
 
 const LAST_CODE = 99 // codes are two digits
 
+/** The next code after the highest ever given (deleted branches included), so a code is never given twice. */
+async function nextCode() {
+  const last = await db.branch.findFirst({ orderBy: { code: "desc" }, select: { code: true } })
+  const next = Number(last?.code ?? 0) + 1
+  if (next > LAST_CODE) throw new ConflictError(`All ${LAST_CODE} branch codes are used`)
+  return String(next).padStart(2, "0")
+}
+
 export function listBranches({ includeDeleted }: ListBranchesQuery) {
   return db.branch.findMany({ where: includeDeleted ? {} : { isDeleted: false }, orderBy: { code: "asc" } })
 }
@@ -22,23 +30,15 @@ export async function createBranch({ name }: CreateBranchBody, actor: Actor) {
 }
 
 // Unknown id → Prisma P2025 → 404 (platform/http/error-handler.plugin.ts). The code can't be changed.
-export async function updateBranch(id: number, data: UpdateBranchBody, actor: Actor) {
-  if (data.name !== undefined) await assertNameFree(data.name, id)
-  if (data.isDeleted === true) await assertUnused(id)
-  return db.branch.update({ where: { id }, data: { ...data, modifiedBy: actor.id, modifiedAt: new Date() } })
+export async function updateBranch(id: number, changes: UpdateBranchBody, actor: Actor) {
+  if (changes.name !== undefined) await assertNameFree(changes.name, id)
+  if (changes.isDeleted === true) await assertUnused(id)
+  return db.branch.update({ where: { id }, data: { ...changes, modifiedBy: actor.id, modifiedAt: new Date() } })
 }
 
 /** Branches are never deleted: one nobody belongs to is deactivated. `PATCH { isDeleted: false }` restores it. */
 export async function deleteBranch(id: number, actor: Actor) {
   await updateBranch(id, { isDeleted: true }, actor)
-}
-
-/** The next code after the highest ever given (deleted branches included), so a code is never given twice. */
-async function nextCode() {
-  const last = await db.branch.findFirst({ orderBy: { code: "desc" }, select: { code: true } })
-  const next = Number(last?.code ?? 0) + 1
-  if (next > LAST_CODE) throw new ConflictError(`All ${LAST_CODE} branch codes are used`)
-  return String(next).padStart(2, "0")
 }
 
 /** Names are unique whatever their case, so "main branch" can't sit next to "Main Branch". */
@@ -67,6 +67,12 @@ async function assertUnused(id: number) {
     db.internalRequisition.findFirst({ where, select }),
     db.purchaseOrder.findFirst({ where, select }),
     db.goodsReceivedNote.findFirst({ where, select }),
+    db.creditNote.findFirst({ where, select }),
+    db.stockTransfer.findFirst({ where, select }),
+    db.repairReceivedNote.findFirst({ where, select }),
+    db.repair.findFirst({ where, select }),
+    db.troubleshoot.findFirst({ where, select }),
+    db.paymentReceipt.findFirst({ where, select }),
   ])
   if (documents.some(Boolean)) throw new ConflictError("Documents were made at this branch, so it can't be deleted")
 }

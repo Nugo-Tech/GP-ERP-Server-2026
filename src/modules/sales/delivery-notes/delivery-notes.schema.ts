@@ -8,14 +8,56 @@ const userId = z.string().regex(/^USER\d{5,}$/, "Must be a user id like USER0000
 // Integer ids: anything above 2^31 − 1 can't exist (and would fail in Prisma, not 404).
 const intId = z.coerce.number().int().positive().max(2147483647)
 
-export const deliveryNoteIdParams = z.object({ id: intId })
-
 export const deliveryNoteStatus = z
   .enum(["draft", "issued", "delivered", "cancelled"])
   .describe(
     "draft (made on invoice finalize) → issued (verifier and issuer added) → delivered (confirmed). Only a draft can be " +
       "cancelled (the invoice keeps its stock committed and may get a new note); an issued or delivered one never",
   )
+
+export const deliveryNoteIdParams = z.object({ id: intId })
+
+export const listDeliveryNotesQuery = pageQuery.extend({
+  limit: documentListLimit,
+  q: searchText
+    .optional()
+    .describe("Every word (3+ characters) must match part of the delivery note or invoice number or the customer's code or name"),
+  since: dateOnly.optional().describe("Created on or after this day (UTC), plus every older one still open (drafts): a list's usual window"),
+  status: deliveryNoteStatus.optional(),
+  invoiceId: intId.optional(),
+}).refine(...onlySearchesAbove100)
+
+export const deliveryNoteIdsQuery = z.object({
+  ids: z
+    .string()
+    .regex(/^[1-9]\d*(,[1-9]\d*)*$/, "Comma-separated delivery note ids")
+    .transform((text) => [...new Set(text.split(",").map(Number))])
+    .pipe(z.array(z.number().int().max(2147483647)).max(100))
+    .describe("Comma-separated delivery note ids, at most 100"),
+})
+
+export const setItemVerifierBody = z.object({
+  userId: userId.describe("One of GET /delivery-notes/item-verifiers"),
+  warehouseId: pickedWarehouseId.describe("Where the goods leave from; it must hold them as free stock"),
+})
+
+export const setItemIssuerBody = z.object({
+  userId: userId.describe("One of GET /delivery-notes/item-issuers; not the item verifier where the note's warehouse requires it (separateVerifierAndIssuer)"),
+})
+
+// Both are sent each time (the dialog shows the current ones); a cleared method is null.
+export const setDispatchBody = z.object({
+  dispatchDate: dateOnly.describe("The day the goods were (or will be) sent; within a year of today"),
+  deliveryMethod: z
+    .string()
+    .trim()
+    .max(200)
+    .transform((text) => text || null)
+    .nullable()
+    .describe("How the goods go, in words (e.g. Company lorry, Courier: Domex); empty or null for none"),
+})
+
+export const cancelDeliveryNoteBody = z.object({ reason: z.string().trim().min(1, "Give a reason").max(500) })
 
 const party = z.object({ id: z.string(), name: z.string() })
 
@@ -114,49 +156,7 @@ export const deliveryNote = deliveryNoteSummary.extend({
 
 export const deliveryNotePage = pageResult(deliveryNoteSummary)
 
-export const deliveryNoteIdsQuery = z.object({
-  ids: z
-    .string()
-    .regex(/^[1-9]\d*(,[1-9]\d*)*$/, "Comma-separated delivery note ids")
-    .transform((text) => [...new Set(text.split(",").map(Number))])
-    .pipe(z.array(z.number().int().max(2147483647)).max(100))
-    .describe("Comma-separated delivery note ids, at most 100"),
-})
-
 export const deliveryNoteSummaryList = z.array(deliveryNoteSummary)
-
-export const listDeliveryNotesQuery = pageQuery.extend({
-  limit: documentListLimit,
-  q: searchText
-    .optional()
-    .describe("Every word (3+ characters) must match part of the delivery note or invoice number or the customer's code or name"),
-  since: dateOnly.optional().describe("Created on or after this day (UTC), plus every older one still open (drafts): a list's usual window"),
-  status: deliveryNoteStatus.optional(),
-  invoiceId: intId.optional(),
-}).refine(...onlySearchesAbove100)
-
-export const setItemVerifierBody = z.object({
-  userId: userId.describe("One of GET /delivery-notes/item-verifiers"),
-  warehouseId: pickedWarehouseId.describe("Where the goods leave from; it must hold them as free stock"),
-})
-
-export const setItemIssuerBody = z.object({
-  userId: userId.describe("One of GET /delivery-notes/item-issuers; not the item verifier where the note's warehouse requires it (separateVerifierAndIssuer)"),
-})
-
-// Both are sent each time (the dialog shows the current ones); a cleared method is null.
-export const setDispatchBody = z.object({
-  dispatchDate: dateOnly.describe("The day the goods were (or will be) sent; within a year of today"),
-  deliveryMethod: z
-    .string()
-    .trim()
-    .max(200)
-    .transform((text) => text || null)
-    .nullable()
-    .describe("How the goods go, in words (e.g. Company lorry, Courier: Domex); empty or null for none"),
-})
-
-export const cancelDeliveryNoteBody = z.object({ reason: z.string().trim().min(1, "Give a reason").max(500) })
 
 export type ListDeliveryNotesQuery = z.infer<typeof listDeliveryNotesQuery>
 export type SetItemVerifierBody = z.infer<typeof setItemVerifierBody>

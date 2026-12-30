@@ -1,9 +1,10 @@
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod"
 import { syncQuery } from "#http/pagination.js"
-import { actorOf } from "#security/auth.plugin.js"
+import { readRequestKey } from "#http/requestKey.js"
+import { rejectBody } from "#modules/admin/approvals/approvals.schema.js"
 import { productAccessoryList, setProductAccessoriesBody } from "#modules/master-data/accessories/accessories.schema.js"
 import { listProductAccessories, setProductAccessories } from "#modules/master-data/accessories/accessories.service.js"
-import { rejectBody } from "#modules/admin/approvals/approvals.schema.js"
+import { actorOf } from "#security/auth.plugin.js"
 import { createImageUploadUrl } from "./products.images.js"
 import {
   createProductBody,
@@ -12,7 +13,9 @@ import {
   listProductsQuery,
   listStockAdjustmentsQuery,
   product,
-  productIdParams, productIdsQuery, productList,
+  productIdParams,
+  productIdsQuery,
+  productList,
   productPage,
   productSync,
   stockAdjustmentBody,
@@ -74,34 +77,6 @@ const routes: FastifyPluginAsyncZod = async (app) => {
     (req) => getProduct(req.params.id),
   )
 
-  app.post(
-    "/",
-    {
-      schema: { body: createProductBody, response: { 201: product } },
-      config: { permission: "PRODUCTS.CREATE" },
-    },
-    async (req, reply) => reply.status(201).send(await createProduct(req.body, actorOf(req))),
-  )
-
-  // Step 1 of saving an image: the browser PUTs the file to uploadUrl, then sends publicUrl as imageUrl.
-  app.post(
-    "/image-upload-url",
-    {
-      schema: { body: imageUploadBody, response: { 200: imageUpload } },
-      config: { permission: "PRODUCTS.EDIT" },
-    },
-    (req) => createImageUploadUrl(req.body.contentType),
-  )
-
-  app.patch(
-    "/:id",
-    {
-      schema: { params: productIdParams, body: updateProductBody, response: { 200: product } },
-      config: { permission: "PRODUCTS.EDIT" },
-    },
-    (req) => updateProduct(req.params.id, req.body, actorOf(req)),
-  )
-
   // What comes with a product is part of the product, so it takes the product's codes, not ACCESSORIES.* (an exception
   // to "own permission group"): whoever may edit the product may say what comes in its box. ACCESSORIES.* is for the
   // accessory list itself (modules/master-data/accessories).
@@ -112,30 +87,6 @@ const routes: FastifyPluginAsyncZod = async (app) => {
       config: { permission: "PRODUCTS.VIEW", cache: ["ProductAccessory", "Accessory", "Product"] },
     },
     (req) => listProductAccessories(req.params.id),
-  )
-
-  app.put(
-    "/:id/accessories",
-    {
-      schema: { params: productIdParams, body: setProductAccessoriesBody, response: { 200: productAccessoryList } },
-      config: { permission: "PRODUCTS.EDIT" },
-    },
-    (req) => setProductAccessories(req.params.id, req.body, actorOf(req)),
-  )
-
-  app.post(
-    "/:id/stock-adjustments",
-    {
-      schema: {
-        description:
-          "Changes stock on hand in `warehouseId` by hand, with a reason: `quantity` or `remove` (units in stock) for any product; `add` or `register` units of a serial-tracked one (409 TRACKING_MISMATCH otherwise). When stock adjustments need approval (Admin → Approvals) it is saved as `pending` and stock doesn't change until approved; otherwise it is applied at once (`approved`). 409 NOT_ENOUGH_STOCK when it would take on hand or available stock below zero; 409 SERIALS_NEEDED when a decrease would take stock that has serial numbers (remove those units instead); 409 NO_STOCK_WITHOUT_SERIAL when `register` gives more serials than the stock without one. 409 SERIAL_ITEMS_PICKED when a unit to remove is scanned on a draft invoice.",
-        params: productIdParams,
-        body: stockAdjustmentBody,
-        response: { 200: stockAdjustmentResult },
-      },
-      config: { permission: "PRODUCTS.ADJUST_STOCK" },
-    },
-    (req) => adjustStock(req.params.id, req.body, actorOf(req)),
   )
 
   app.get(
@@ -162,6 +113,58 @@ const routes: FastifyPluginAsyncZod = async (app) => {
       config: { cache: { tables: ["StockAdjustment", "Approval", "Product", "StockLevel", "User", "Role", "RolePermission"], perUser: true } },
     },
     (req) => getStockAdjustmentFor(req.params.adjustmentId, req.user),
+  )
+
+  app.post(
+    "/",
+    {
+      schema: { body: createProductBody, response: { 201: product } },
+      config: { permission: "PRODUCTS.CREATE" },
+    },
+    async (req, reply) => reply.status(201).send(await createProduct(req.body, actorOf(req))),
+  )
+
+  // Step 1 of saving an image: the browser PUTs the file to uploadUrl, then sends publicUrl as imageUrl.
+  app.post(
+    "/image-upload-url",
+    {
+      schema: { body: imageUploadBody, response: { 200: imageUpload } },
+      config: { permission: "PRODUCTS.EDIT" },
+    },
+    (req) => createImageUploadUrl(req.body.contentType),
+  )
+
+  app.post(
+    "/:id/stock-adjustments",
+    {
+      schema: {
+        description:
+          "Changes stock on hand in `warehouseId` by hand, with a reason: `quantity` or `remove` (units in stock) for any product; `add` or `register` units of a serial-tracked one (409 TRACKING_MISMATCH otherwise). When stock adjustments need approval (Admin → Approvals) it is saved as `pending` and stock doesn't change until approved; otherwise it is applied at once (`approved`). 409 NOT_ENOUGH_STOCK when it would take on hand or available stock below zero; 409 SERIALS_NEEDED when a decrease would take stock that has serial numbers (remove those units instead); 409 NO_STOCK_WITHOUT_SERIAL when `register` gives more serials than the stock without one. 409 SERIAL_ITEMS_PICKED when a unit to remove is scanned on a draft invoice. Send an `Idempotency-Key` (a UUID): sent again with the same key, it returns the first adjustment and changes nothing.",
+        params: productIdParams,
+        body: stockAdjustmentBody,
+        response: { 200: stockAdjustmentResult },
+      },
+      config: { permission: "PRODUCTS.ADJUST_STOCK" },
+    },
+    (req) => adjustStock(req.params.id, req.body, actorOf(req), req.user, readRequestKey(req.headers)),
+  )
+
+  app.patch(
+    "/:id",
+    {
+      schema: { params: productIdParams, body: updateProductBody, response: { 200: product } },
+      config: { permission: "PRODUCTS.EDIT" },
+    },
+    (req) => updateProduct(req.params.id, req.body, actorOf(req)),
+  )
+
+  app.put(
+    "/:id/accessories",
+    {
+      schema: { params: productIdParams, body: setProductAccessoriesBody, response: { 200: productAccessoryList } },
+      config: { permission: "PRODUCTS.EDIT" },
+    },
+    (req) => setProductAccessories(req.params.id, req.body, actorOf(req)),
   )
 
   app.post(

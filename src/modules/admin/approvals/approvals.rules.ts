@@ -14,7 +14,7 @@ export const APPROVAL_SCREENS = {
   GOODS_RECEIVED_NOTES: "Goods received notes",
   STOCK_TRANSFERS: "Stock transfers",
   // Not a document's approval but its cancellation's: an invoice stays as it is while a request waits, and approving it
-  // cancels the invoice (modules/sales/invoices/invoices.service.ts). Its permissions are INVOICES.APPROVE_CANCEL and REJECT_CANCEL.
+  // cancels the invoice (modules/sales/invoices/invoices.service.cancel.ts). Its permissions are INVOICES.APPROVE_CANCEL and REJECT_CANCEL.
   INVOICE_CANCELLATIONS: "Invoice cancellations",
   // Credits a customer, and brings returned goods back into stock (modules/sales/credit-notes).
   CREDIT_NOTES: "Credit notes",

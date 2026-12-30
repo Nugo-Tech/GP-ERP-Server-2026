@@ -56,7 +56,7 @@ needs a new quotation (`docs/decisions/document-lifecycles.md`).
 - **Item preparer:** picked from the ITEM_PREPARER dropdown (`POST /:id/item-preparer`, `INVOICES.SET_PREPARER`) once
   every serial unit is scanned (`409 SERIALS_MISSING`); it makes the invoice `prepared`. A sale is finalized only when
   prepared (`409 ITEM_PREPARER_REQUIRED`).
-- **Cancelling** needs a reason (`cancelReason`). A draft or prepared invoice moved no stock and is cancelled at once,
+- **Cancelling** (`invoices.service.cancel.ts`) needs a reason (`cancelReason`). A draft or prepared invoice moved no stock and is cancelled at once,
   with no approval. A finalized one is refused while its delivery note is live (`409 DELIVERY_NOTE_NOT_CANCELLED`:
   "Delivery note … has already been created. Cancel it before cancelling this invoice."). Then, when Admin → Approvals
   says invoice cancellations need approval (`INVOICE_CANCELLATIONS`), `POST /:id/cancel` only asks (`cancelRequestedBy`

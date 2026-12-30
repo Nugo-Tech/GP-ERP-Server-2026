@@ -63,8 +63,8 @@ created. Cancel it before cancelling this …". Cancel from the end of the chain
   the first goods go into stock. Later deliveries of a partially completed GRN need none. With approval off, putting a
   draft's goods in stock records an automatic approval. `needsApproval` on the detail says a draft must be submitted.
 - `POST /:id/deliveries` enters a delivery; `PUT /:id/deliveries/:deliveryNo` edits one (warehouse, quantities,
-  date, invoice number). In a draft nothing moves. Once `partiallyCompleted`, a new delivery goes into stock at once,
-  and an edit first checks, one by one, that the stock it takes back is still free (not committed, not on a transfer,
+  date, invoice number). In a draft nothing moves. A new delivery goes into stock when the GRN is next
+  marked partially completed or completed. An edit of one already in stock first checks, one by one, that the stock it takes back is still free (not committed, not on a transfer,
   its serial units in stock and not sold), then moves the difference (`adjusted` movements back, `received` in). No
   second approval: a mistake is corrected, but stock that has moved on can't be taken back. Imported deliveries can't be edited.
 - Any quantity may arrive. Each line stores ordered and received; short and excess are worked out (`lineBalance`). An

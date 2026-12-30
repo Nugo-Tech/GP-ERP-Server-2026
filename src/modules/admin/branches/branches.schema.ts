@@ -1,6 +1,22 @@
 import { z } from "zod"
 
+const name = z.string().trim().min(1).max(100)
+
 export const branchIdParams = z.object({ id: z.coerce.number().int().positive().max(2147483647) })
+
+export const listBranchesQuery = z.object({
+  includeDeleted: z.stringbool().default(false).describe("Include deleted branches"),
+})
+
+// The code isn't here: the server gives it (branches.service.ts).
+export const createBranchBody = z.object({ name })
+
+export const updateBranchBody = z
+  .object({
+    name,
+    isDeleted: z.boolean().describe("true = deleted: only a branch nobody belongs to; hidden from lists by default"),
+  })
+  .partial()
 
 export const branch = z.object({
   id: z.number().int(),
@@ -14,22 +30,6 @@ export const branch = z.object({
 })
 
 export const branchList = z.array(branch)
-
-export const listBranchesQuery = z.object({
-  includeDeleted: z.stringbool().default(false).describe("Include deleted branches"),
-})
-
-const name = z.string().trim().min(1).max(100)
-
-// The code isn't here: the server gives it (branches.service.ts).
-export const createBranchBody = z.object({ name })
-
-export const updateBranchBody = z
-  .object({
-    name,
-    isDeleted: z.boolean().describe("true = deleted: only a branch nobody belongs to; hidden from lists by default"),
-  })
-  .partial()
 
 export type ListBranchesQuery = z.infer<typeof listBranchesQuery>
 export type CreateBranchBody = z.infer<typeof createBranchBody>

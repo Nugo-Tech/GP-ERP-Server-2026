@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { Prisma } from "#generated/prisma/client.js"
-import { averagePerDay, checkMonth, daysOf, monthsUpTo, percentChange, percentOf } from "../sales-summary.rules.js"
+import { assertMonth, averagePerDay, daysOf, monthsUpTo, percentChange, percentOf } from "../sales-summary.rules.js"
 import { salesSummaryQuery } from "../sales-summary.schema.js"
 
 const d = (amount: string) => new Prisma.Decimal(amount)
@@ -23,8 +23,8 @@ describe("sales summary query", () => {
 
 describe("sales summary months and days", () => {
   it("refuses a month in the future", () => {
-    expect(() => checkMonth("2026-12", "2026-12")).not.toThrow()
-    expect(() => checkMonth("2027-01", "2026-12")).toThrow("this month or an earlier one")
+    expect(() => assertMonth("2026-12", "2026-12")).not.toThrow()
+    expect(() => assertMonth("2027-01", "2026-12")).toThrow("this month or an earlier one")
   })
 
   it("goes back across a year", () => {

@@ -764,3 +764,48 @@ describe("new serial numbers scanned on an invoice", () => {
     expect(refused.json().error.code).toBe("SERIALS_MISSING")
   })
 })
+
+describe("an invoice without a quotation", () => {
+  let seller: TestUser
+  let restoreSalesManagers: () => Promise<void>
+
+  beforeAll(async () => {
+    seller = await signIn(app, ["INVOICES.VIEW", "INVOICES.CREATE_DIRECT"])
+    restoreSalesManagers = await keepUserDropdown("SALES_MANAGER")
+    await pickDropdownUsers("SALES_MANAGER", [seller.id])
+    await putStockInMain(productId, 5)
+  })
+  // Its sales manager can only be removed (afterAll) once no invoice names them.
+  afterAll(async () => {
+    await db.invoice.updateMany({ where: { salesManagerId: seller.id }, data: { salesManagerId: user.id } })
+    await restoreSalesManagers()
+  })
+
+  const create = (key: string) =>
+    app.inject({
+      method: "POST",
+      url: "/api/v1/invoices/direct",
+      headers: { cookie: seller.cookie, "idempotency-key": key },
+      payload: { customerId, salesManagerId: seller.id, paymentMethod: "cash", dueDate: "2026-12-01", items: [line(1)] },
+    })
+
+  it("answers a retry with the saved invoice, though its customer was deleted and its manager left the dropdown", async () => {
+    const key = crypto.randomUUID()
+    const first = await create(key)
+    expect(first.statusCode).toBe(201)
+
+    await db.customer.update({ where: { id: customerId }, data: { isDeleted: true } })
+    const customerDeleted = await create(key)
+    const otherKey = await create(crypto.randomUUID())
+    await db.customer.update({ where: { id: customerId }, data: { isDeleted: false } })
+    await pickDropdownUsers("SALES_MANAGER", [])
+    const managerLeft = await create(key)
+    const managerLeftOtherKey = await create(crypto.randomUUID())
+
+    expect([customerDeleted, managerLeft].map((res) => [res.statusCode, res.json().id])).toEqual([
+      [201, first.json().id],
+      [201, first.json().id],
+    ])
+    expect([otherKey.statusCode, managerLeftOtherKey.statusCode]).toEqual([400, 400]) // a new one is still refused
+  })
+})

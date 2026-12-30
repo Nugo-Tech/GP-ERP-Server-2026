@@ -3,7 +3,7 @@ import { Prisma, PrismaClient } from "#generated/prisma/client.js"
 import { env } from "#config/env.js"
 import { logger } from "./logger.js"
 
-// The Prisma client. Import it wherever you need the database:  import { db } from "./db.js"
+// The Prisma client. Import it wherever you need the database:  import { db } from "#core/db.js"
 // platform/core/connections.plugin.ts connects it at boot and disconnects on shutdown.
 export const db = new PrismaClient({
   // The adapter sends a Date as UTC text without its offset, and drops the offset of a time it reads. Both are right

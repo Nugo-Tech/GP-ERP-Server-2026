@@ -6,9 +6,9 @@ import { logger } from "#core/logger.js"
 import { NO_QUANTITY } from "#money/quantities.js"
 import { entriesChangedSince, entriesWithSkus, type ContentfulEntry } from "./product-sync.contentful.js"
 import { SyncRunningError } from "./product-sync.errors.js"
+import { toProductSyncRow, type ProductSyncRow, type SyncValues } from "./product-sync.row.js"
 import { skuKey, toCmsProduct, type Entry } from "./product-sync.rules.cms-product.js"
 import { compare, type ErpProduct } from "./product-sync.rules.compare.js"
-import { typed, type ProductSyncRow, type SyncValues } from "./product-sync.row.js"
 import { warningsFor } from "./product-sync.rules.warnings.js"
 
 // Finds what changed in Contentful and writes one pending ProductSync row per product that differs from the ERP. It
@@ -16,25 +16,40 @@ import { warningsFor } from "./product-sync.rules.warnings.js"
 
 /** `deciding` is the entry the SKU goes by: its product entry, or its replacement entry when it has no product entry. */
 type EntriesOfSku = { sku: string; deciding: ContentfulEntry; product?: ContentfulEntry; replacement?: ContentfulEntry }
-type ErpRow = Prisma.ProductGetPayload<{ include: { category: { select: { name: true } } } }>
+
+type ErpProductWithCategory = Prisma.ProductGetPayload<{ include: { category: { select: { name: true } } } }>
+
+type ErpProducts = Awaited<ReturnType<typeof loadErpProducts>>
+
+type NewChange = NonNullable<ReturnType<typeof changeFor>>
 
 const log = logger.child({ module: "product-sync" })
-let running = false
+let isRunning = false
 
-/**
- * Reads the entries changed since the last synced change (every entry the first time, or with `full`) and records the
- * changes they bring. Returns how many new changes it found. 409 SYNC_RUNNING while another check runs.
- */
-export async function findChanges({ full = false } = {}): Promise<{ found: number }> {
-  if (running) throw new SyncRunningError()
-  running = true
-  try {
-    const found = await findAndRecordChanges(full)
-    log.info({ full, found }, "checked Contentful for product changes")
-    return { found }
-  } finally {
-    running = false
+const toEntry = (entry: ContentfulEntry | undefined): Entry | null => (entry ? { id: entry.sys.id, fields: entry.fields } : null)
+
+function toErpProduct(p: ErpProductWithCategory): ErpProduct {
+  return {
+    sku: p.sku,
+    title: p.title,
+    description: p.description,
+    category: p.category.name,
+    manufacturer: p.manufacturer,
+    countryOfOrigin: p.countryOfOrigin,
+    imageUrl: p.imageUrl,
+    documentUrl: p.documentUrl,
+    isDeleted: p.isDeleted,
+    brand: p.brand,
+    modelNumber: p.modelNumber,
+    warrantyText: p.warrantyText,
+    forSale: p.forSale,
+    discontinued: p.discontinued,
   }
+}
+
+function skuOf(entry: ContentfulEntry): string | null {
+  const sku = entry.fields.sku
+  return typeof sku === "string" && sku.trim() ? sku.trim() : null
 }
 
 async function findAndRecordChanges(full: boolean) {
@@ -61,38 +76,34 @@ async function lastSyncedUpdate() {
  * from both, so when only one changed the other is read too.
  */
 async function readChangedProducts(since: Date | null) {
-  const productsChanged = await entriesChangedSince(env.CONTENTFUL_PRODUCT_TYPE, since)
-  const replacementsChanged = await entriesChangedSince(env.CONTENTFUL_REPLACEMENT_PRODUCT_TYPE, since)
-  let product = productsChanged
-  let replacement = replacementsChanged
+  let products = await entriesChangedSince(env.CONTENTFUL_PRODUCT_TYPE, since)
+  let replacements = await entriesChangedSince(env.CONTENTFUL_REPLACEMENT_PRODUCT_TYPE, since)
   if (since) {
-    const skus = [...new Set([...productsChanged.entries, ...replacementsChanged.entries].map(skuOf).filter((sku) => sku !== null))]
-    product = await entriesWithSkus(env.CONTENTFUL_PRODUCT_TYPE, skus)
-    replacement = await entriesWithSkus(env.CONTENTFUL_REPLACEMENT_PRODUCT_TYPE, skus)
+    const skus = [...new Set([...products.entries, ...replacements.entries].map(skuOf).filter((sku) => sku !== null))]
+    products = await entriesWithSkus(env.CONTENTFUL_PRODUCT_TYPE, skus)
+    replacements = await entriesWithSkus(env.CONTENTFUL_REPLACEMENT_PRODUCT_TYPE, skus)
   }
+  const assetUrls = new Map([...products.assetUrls, ...replacements.assetUrls])
+  return { entriesBySku: groupBySku(products.entries, replacements.entries), assetUrls }
+}
 
-  // Products first, so a SKU with both entries goes by its product entry.
+/** Products first, so a SKU with both entries goes by its product entry. */
+function groupBySku(products: ContentfulEntry[], replacements: ContentfulEntry[]) {
   const entriesBySku = new Map<string, EntriesOfSku>()
   const entriesOf = (entry: ContentfulEntry, sku: string) => {
     const ofSku = entriesBySku.get(skuKey(sku)) ?? { sku, deciding: entry }
     entriesBySku.set(skuKey(sku), ofSku)
     return ofSku
   }
-  for (const entry of product.entries) {
+  for (const entry of products) {
     const sku = skuOf(entry)
     if (sku) entriesOf(entry, sku).product ??= entry
   }
-  for (const entry of replacement.entries) {
+  for (const entry of replacements) {
     const sku = skuOf(entry)
     if (sku) entriesOf(entry, sku).replacement ??= entry
   }
-  const assetUrls = new Map([...product.assetUrls, ...replacement.assetUrls])
-  return { entriesBySku, assetUrls }
-}
-
-function skuOf(entry: ContentfulEntry): string | null {
-  const sku = entry.fields.sku
-  return typeof sku === "string" && sku.trim() ? sku.trim() : null
+  return entriesBySku
 }
 
 /** The ERP products of these SKUs or entries, their stock, and the category names the ERP has. */
@@ -105,17 +116,15 @@ async function loadErpProducts(entriesBySku: Map<string, EntriesOfSku>) {
   const onHand = await db.stockLevel.groupBy({ by: ["productId"], where: { productId: { in: products.map((p) => p.id) } }, _sum: { onHand: true } })
   const onHandById = new Map(onHand.map((s) => [s.productId, s._sum.onHand ?? NO_QUANTITY]))
   const categories = await db.category.findMany({ where: { isDeleted: false }, select: { name: true } })
-  const byEntryId = new Map<string, ErpRow>()
+  const byEntryId = new Map<string, ErpProductWithCategory>()
   for (const p of products) if (p.contentfulEntryId) byEntryId.set(p.contentfulEntryId, p)
   return {
     byEntryId,
     bySku: new Map(products.map((p) => [skuKey(p.sku), p])),
-    stockOf: (p: ErpRow) => (onHandById.get(p.id) ?? NO_QUANTITY).add(p.stockInTransit).toNumber(),
+    stockOf: (p: ErpProductWithCategory) => (onHandById.get(p.id) ?? NO_QUANTITY).add(p.stockInTransit).toNumber(),
     categoryNames: new Set(categories.map((c) => c.name.toLowerCase())),
   }
 }
-
-type ErpProducts = Awaited<ReturnType<typeof loadErpProducts>>
 
 /** The change this SKU brings, or null when Contentful and the ERP agree. */
 function changeFor(key: string, entries: EntriesOfSku, erp: ErpProducts, assetUrls: Map<string, string>, firstRun: boolean) {
@@ -123,7 +132,7 @@ function changeFor(key: string, entries: EntriesOfSku, erp: ErpProducts, assetUr
   const cms = toCmsProduct(sku, toEntry(entries.product), toEntry(entries.replacement), (id) => assetUrls.get(id) ?? null)
   // Matched by entry first: an entry whose product has another SKU had its SKU changed in Contentful.
   const product = erp.byEntryId.get(deciding.sys.id) ?? erp.bySku.get(key)
-  const difference = compare(cms, product ? erpValues(product) : null)
+  const difference = compare(cms, product ? toErpProduct(product) : null)
   if (!difference) return null
 
   const skuChanged = product && skuKey(product.sku) !== key
@@ -147,29 +156,6 @@ function changeFor(key: string, entries: EntriesOfSku, erp: ErpProducts, assetUr
   }
 }
 
-const toEntry = (entry: ContentfulEntry | undefined): Entry | null => (entry ? { id: entry.sys.id, fields: entry.fields } : null)
-
-function erpValues(p: ErpRow): ErpProduct {
-  return {
-    sku: p.sku,
-    title: p.title,
-    description: p.description,
-    category: p.category.name,
-    manufacturer: p.manufacturer,
-    countryOfOrigin: p.countryOfOrigin,
-    imageUrl: p.imageUrl,
-    documentUrl: p.documentUrl,
-    isDeleted: p.isDeleted,
-    brand: p.brand,
-    modelNumber: p.modelNumber,
-    warrantyText: p.warrantyText,
-    forSale: p.forSale,
-    discontinued: p.discontinued,
-  }
-}
-
-type NewChange = NonNullable<ReturnType<typeof changeFor>>
-
 /**
  * Writes the change as the SKU's pending one, superseding the one pending before. A pending change that would sync the
  * same is kept, so its 24 hours keep running. Returns whether a new row was written.
@@ -183,7 +169,7 @@ async function recordChange(key: string, change: NewChange | null, checkStartedA
     if (syncedMeanwhile) return false
 
     const pending = await tx.productSync.findFirst({ where: { ...ofSku, status: "pending" } })
-    if (pending && change && syncsTheSame(typed(pending), change)) return false
+    if (pending && change && syncsTheSame(toProductSyncRow(pending), change)) return false
     if (pending) await tx.productSync.update({ where: { id: pending.id }, data: { status: "superseded", modifiedAt: new Date() } })
     if (!change) return false
     const json = (value: unknown) => value as Prisma.InputJsonValue
@@ -200,4 +186,20 @@ function syncsTheSame(pending: ProductSyncRow, change: NewChange) {
   const stored = { kind: pending.kind, changes: pending.changes, warnings: pending.warnings }
   const next: unknown = JSON.parse(JSON.stringify({ kind: change.kind, changes: change.changes, warnings: change.warnings }))
   return isDeepStrictEqual(stored, next)
+}
+
+/**
+ * Reads the entries changed since the last synced change (every entry the first time, or with `full`) and records the
+ * changes they bring. Returns how many new changes it found. 409 SYNC_RUNNING while another check runs.
+ */
+export async function findChanges({ full = false } = {}): Promise<{ found: number }> {
+  if (isRunning) throw new SyncRunningError()
+  isRunning = true
+  try {
+    const found = await findAndRecordChanges(full)
+    log.info({ full, found }, "checked Contentful for product changes")
+    return { found }
+  } finally {
+    isRunning = false
+  }
 }

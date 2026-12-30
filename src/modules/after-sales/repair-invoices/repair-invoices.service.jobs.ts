@@ -28,8 +28,8 @@ export async function lockJob(tx: Tx, repairId: number): Promise<Job> {
   return { note, repair }
 }
 
-/** The repair's invoice that isn't cancelled, or null. */
-export function liveInvoiceOf(tx: Tx, repairId: number) {
+/** The repair's invoice that isn't cancelled (at most one, Invoice_repairId_live_key), or null. */
+export function findLiveInvoice(tx: Tx, repairId: number) {
   return tx.invoice.findFirst({ where: { repairId, status: { in: [...LIVE_STATUSES] } }, select: { draftNumber: true, invoiceNumber: true } })
 }
 
@@ -37,7 +37,7 @@ export function liveInvoiceOf(tx: Tx, repairId: number) {
  * Moves the repair and its note to their new statuses (the same ones when the step doesn't change them, which still
  * tells open pages through their live events) and writes the step to the job's history.
  */
-export async function recordJob(
+export async function recordJobStep(
   tx: Tx,
   { note, repair }: Job,
   action: RepairJobAction,

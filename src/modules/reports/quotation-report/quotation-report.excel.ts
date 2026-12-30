@@ -71,6 +71,13 @@ const lineColumns: Column[] = [
   { header: "Line total", key: "lineTotal", width: 16, money: true },
 ]
 
+function addSheet(book: ExcelJS.Workbook, name: string, columns: Column[]) {
+  const worksheet = book.addWorksheet(name, { views: [{ state: "frozen", ySplit: 1 }] })
+  worksheet.columns = columns.map(({ money, ...column }) => (money ? { ...column, style: { numFmt: moneyFormat } } : column))
+  worksheet.getRow(1).font = { bold: true }
+  return worksheet
+}
+
 export async function quotationReportExcel(query: QuotationReportQuery) {
   const [quotations, report, { timezone }] = await Promise.all([quotationReportDetails(query), quotationReport(query), getSettings()])
   const dateTime = new Intl.DateTimeFormat("en-CA", { timeZone: timezone, dateStyle: "short", timeStyle: "short", hourCycle: "h23" })
@@ -80,7 +87,7 @@ export async function quotationReportExcel(query: QuotationReportQuery) {
 
   const { Workbook } = (await import("exceljs")).default
   const book = new Workbook()
-  const quotationSheet = sheet(book, "Quotations", quotationColumns)
+  const quotationSheet = addSheet(book, "Quotations", quotationColumns)
   for (const quotation of quotations) {
     quotationSheet.addRow({
       number: quotation.quotationNumber,
@@ -123,7 +130,7 @@ export async function quotationReportExcel(query: QuotationReportQuery) {
   })
   totals.font = { bold: true }
 
-  const lineSheet = sheet(book, "Lines", lineColumns)
+  const lineSheet = addSheet(book, "Lines", lineColumns)
   for (const quotation of quotations) {
     for (const line of quotation.items) {
       lineSheet.addRow({
@@ -145,11 +152,4 @@ export async function quotationReportExcel(query: QuotationReportQuery) {
   }
 
   return Buffer.from(await book.xlsx.writeBuffer())
-}
-
-function sheet(book: ExcelJS.Workbook, name: string, columns: Column[]) {
-  const result = book.addWorksheet(name, { views: [{ state: "frozen", ySplit: 1 }] })
-  result.columns = columns.map(({ money, ...column }) => (money ? { ...column, style: { numFmt: moneyFormat } } : column))
-  result.getRow(1).font = { bold: true }
-  return result
 }

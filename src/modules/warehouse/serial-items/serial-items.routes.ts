@@ -11,7 +11,7 @@ import {
   stockCheckQuery,
   updateSerialItemBody,
 } from "./serial-items.schema.js"
-import { checkSerialNumbers, getSerialItem, listSerialItems, stockCheck as runStockCheck, updateSerialItem } from "./serial-items.service.js"
+import { checkSerialNumbers, getSerialItem, listSerialItems, listStockWithoutSerials, updateSerialItem } from "./serial-items.service.js"
 
 // Units are registered, sold and removed by the documents and stock adjustments that move them, not here.
 const routes: FastifyPluginAsyncZod = async (app) => {
@@ -36,7 +36,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
       },
       config: { permission: "SERIAL_ITEMS.VIEW", cache: ["SerialItem", "Product", "StockLevel", "RepairSerialItem"] },
     },
-    (req) => runStockCheck(req.query.productId),
+    (req) => listStockWithoutSerials(req.query.productId),
   )
 
   // A POST so a long list fits; it only reads.

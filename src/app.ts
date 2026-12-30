@@ -23,6 +23,7 @@ export async function buildApp() {
     // Every log line carries reqId; clients can pass x-request-id to correlate, and get it back in the response.
     requestIdHeader: "x-request-id",
     genReqId: () => randomUUID(),
+    trustProxy: env.TRUST_PROXY || false,
     // Under tsx (npm run dev) every routes file is compiled when imported, which can take well over the 10 s default.
     pluginTimeout: 60_000,
   }).withTypeProvider<ZodTypeProvider>()

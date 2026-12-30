@@ -8,26 +8,46 @@ import { RevenueMismatchError, type Amounts, type Revenue, type RevenueFigures }
 import { checkCreditNoteAmounts, checkInvoiceAmounts, revenue } from "../revenue.service.js"
 
 // Two parts. "Known invoices": invoices made inside a transaction that is always rolled back, in 2099 where no real
-// invoice is, so every figure is known to the cent and nothing is left in the database. "Real invoices": reads the
+// invoice is, so every figure is known to the cent and no invoice is left in the database (afterAll removes the customer,
+// product and claim they use). "Real invoices": reads the
 // database's own invoices and changes nothing: revenue() must equal sums the ORM makes on its own, and no real invoice
 // may hold amounts that don't add up.
 
 let app: App
 let base: { customerId: string; salesManagerId: string; productId: string; branchId: number; claimId: number }
+const stamp = Date.now()
 
 beforeAll(async () => {
   app = await startApp()
-  const [customer, user, product, claim] = await Promise.all([
-    db.customer.findFirstOrThrow({ select: { id: true } }),
-    db.user.findFirstOrThrow({ select: { id: true } }),
-    db.product.findFirstOrThrow({ select: { id: true } }),
-    // A fee is only ever on a claim's invoice (Invoice_service_charge_check), one live invoice per claim.
-    db.troubleshoot.findFirstOrThrow({ where: { invoices: { none: { status: { notIn: ["cancelled", "cancelledAfterFinalized", "cancelledAfterPrepared"] } } } }, select: { id: true } }),
-  ])
+  const user = await db.user.findFirstOrThrow({ select: { id: true } })
+  const customer = await db.customer.create({ data: { code: `TEST-${stamp}`, type: "B2B", name: `Test Customer ${stamp}`, country: "LKA" } })
+  const category = await db.category.create({ data: { name: `TEST-${stamp}` } })
+  const product = await db.product.create({
+    data: { sku: `TEST-${stamp}`, title: `Test Product ${stamp}`, categoryId: category.id, warrantyMonths: 0, trackingType: "quantity", price: 1000, cost: 700 },
+  })
+  // A fee is only ever on a claim's invoice (Invoice_service_charge_check).
+  const claim = await db.troubleshoot.create({
+    data: {
+      troubleshootNumber: `TEST-TS-${stamp}`,
+      customerId: customer.id,
+      serialNumber: `TEST-${stamp}`,
+      model: "Test model",
+      reportedAt: new Date(),
+      installationDate: new Date(),
+      installerName: "Test installer",
+      country: "LKA",
+      city: "Colombo",
+      branchId: await mainBranchId(),
+    },
+  })
   base = { customerId: customer.id, salesManagerId: user.id, productId: product.id, branchId: await mainBranchId(), claimId: claim.id }
 })
 
 afterAll(async () => {
+  await db.troubleshoot.deleteMany({ where: { troubleshootNumber: `TEST-TS-${stamp}` } })
+  await db.customer.deleteMany({ where: { code: `TEST-${stamp}` } })
+  await db.product.deleteMany({ where: { sku: `TEST-${stamp}` } })
+  await db.category.deleteMany({ where: { name: `TEST-${stamp}` } })
   await app.close()
 })
 

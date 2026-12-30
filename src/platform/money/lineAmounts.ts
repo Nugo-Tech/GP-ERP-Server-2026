@@ -25,12 +25,16 @@ export interface LineAmounts {
   lineTotal: Prisma.Decimal
 }
 
-/** Discount is taken from the subtotal, then tax is charged on what's left. A fixed discount is for the whole line. */
+/** Before rounding. A fixed discount is for the whole line. */
+function lineDiscount(subtotal: Prisma.Decimal, type: DiscountType, value: Prisma.Decimal) {
+  if (type === "percentage") return subtotal.mul(value).div(100)
+  return type === "fixed" ? value : ZERO
+}
+
+/** Discount is taken from the subtotal, then tax is charged on what's left. */
 export function lineAmounts({ quantity, unitPrice, discountType, discountValue, taxRate }: LinePricing): LineAmounts {
   const subtotal = roundMoney(unitPrice.mul(quantity))
-  const discountAmount = roundMoney(
-    discountType === "percentage" ? subtotal.mul(discountValue).div(100) : discountType === "fixed" ? discountValue : ZERO,
-  )
+  const discountAmount = roundMoney(lineDiscount(subtotal, discountType, discountValue))
   const taxAmount = roundMoney(subtotal.sub(discountAmount).mul(taxRate).div(100))
   return { subtotal, discountAmount, taxAmount, lineTotal: subtotal.sub(discountAmount).add(taxAmount) }
 }
@@ -41,7 +45,7 @@ export function serviceTotals(serviceCharge: Prisma.Decimal, taxRate: Prisma.Dec
   return { subtotal: serviceCharge, discountTotal: ZERO, taxTotal, grandTotal: serviceCharge.add(taxTotal) }
 }
 
-/** The quotation's totals: the sum of its lines' rounded amounts, so they always match the lines shown. */
+/** A document's totals: the sum of its lines' rounded amounts, so they always match the lines shown. */
 export function quotationTotals(lines: LineAmounts[]) {
   const sum = (pick: (line: LineAmounts) => Prisma.Decimal) => lines.reduce((total, line) => total.add(pick(line)), ZERO)
   return {

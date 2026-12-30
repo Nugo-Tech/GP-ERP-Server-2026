@@ -23,16 +23,6 @@ export const STATUSES_FOR = {
 
 export type TroubleshootAction = keyof typeof STATUSES_FOR
 
-/** Whether `action` is allowed on a troubleshoot in `status`. */
-export const allows = (action: TroubleshootAction, status: TroubleshootStatus) =>
-  (STATUSES_FOR[action] as readonly TroubleshootStatus[]).includes(status)
-
-/** The status sending the replacement email gives a claim (D28): emailSent while it waits for its invoice, else its own. */
-export const statusAfterEmail = (status: TroubleshootStatus): TroubleshootStatus => (status === "replacementConfirmed" ? "emailSent" : status)
-
-/** Where a claim waits for its invoice, emailed or not (D28): Reverse issue takes it back there. */
-export const awaitingInvoice = (emailSentAt: Date | null): TroubleshootStatus => (emailSentAt === null ? "replacementConfirmed" : "emailSent")
-
 /** The claim is still open: in a list's window however old, and its unit can't be claimed again meanwhile. */
 export const OPEN_STATUSES: TroubleshootStatus[] = ["inProgress", "replacementConfirmed", "emailSent", "invoiced"]
 
@@ -45,6 +35,16 @@ export const STATUS_WORDS: Record<TroubleshootStatus, string> = {
   issued: "issued",
   cancelled: "cancelled",
 }
+
+/** Whether `action` is allowed on a troubleshoot in `status`. */
+export const allows = (action: TroubleshootAction, status: TroubleshootStatus) =>
+  (STATUSES_FOR[action] as readonly TroubleshootStatus[]).includes(status)
+
+/** The status sending the replacement email gives a claim (D28): emailSent while it waits for its invoice, else its own. */
+export const statusAfterEmail = (status: TroubleshootStatus): TroubleshootStatus => (status === "replacementConfirmed" ? "emailSent" : status)
+
+/** Where a claim waits for its invoice, emailed or not (D28): Reverse issue takes it back there. */
+export const awaitingInvoice = (emailSentAt: Date | null): TroubleshootStatus => (emailSentAt === null ? "replacementConfirmed" : "emailSent")
 
 /** Who the unit belongs to. */
 export interface CustomerFields {

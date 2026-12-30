@@ -12,14 +12,26 @@ export interface RevenueFilter {
   branchId?: number // the branch that made the invoices; all branches when left out
 }
 
+export interface InvoiceAmountProblem {
+  invoiceId: number
+  number: string // the final number, else the draft's
+  problem: string
+}
+
+export interface CreditNoteAmountProblem {
+  creditNoteId: number
+  number: string
+  problem: string
+}
+
 /**
  * The income from `from` to `to` (revenue.rules.ts says what each kind is). An invoice counts in the month it was
  * finalized, as its printed date. One cancelled after that still counts there, and its same stored amounts count as a
  * minus in the month it was cancelled, and an approved credit note's as a minus in the month it was approved (under its
  * invoice's branch and type), so a month's figures never change once it is over. All days are in the company's timezone.
- * Drafts, invoices cancelled before finalizing, credit notes not approved and deleted documents never count. The database sums the stored
- * amounts as they are: nothing is recalculated or rounded. `client` is a transaction's, for a caller (or a test) that
- * reads inside one.
+ * Drafts, invoices cancelled before finalizing, credit notes not approved and deleted documents never count. The database
+ * sums the stored amounts as they are: nothing is recalculated or rounded. `client` is a transaction's, for a caller (or a
+ * test) that reads inside one.
  */
 export async function revenue({ from, to, branchId }: RevenueFilter, client: Reader = db) {
   const { timezone } = await getSettings()
@@ -67,12 +79,6 @@ export async function revenue({ from, to, branchId }: RevenueFilter, client: Rea
   return splitRevenue(rows)
 }
 
-export interface InvoiceAmountProblem {
-  invoiceId: number
-  number: string // the final number, else the draft's
-  problem: string
-}
-
 /**
  * The invoices whose stored amounts don't add up: the total isn't subtotal − discount + VAT, a line's total isn't its
  * own, the subtotal, discount or VAT isn't the sum of the lines (plus the service charge and its VAT, on repair and
@@ -82,7 +88,7 @@ export interface InvoiceAmountProblem {
 export async function checkInvoiceAmounts(invoiceIds?: readonly number[], client: Reader = db): Promise<InvoiceAmountProblem[]> {
   const only = invoiceIds?.length ? Prisma.sql`AND i.id IN (${Prisma.join(invoiceIds)})` : Prisma.empty
   const onlyLines = invoiceIds?.length ? Prisma.sql`AND l."invoiceId" IN (${Prisma.join(invoiceIds)})` : Prisma.empty
-  const rows = await client.$queryRaw<{ invoiceId: number; number: string; problem: string }[]>`
+  return client.$queryRaw<InvoiceAmountProblem[]>`
     WITH lines AS (
       SELECT l."invoiceId", SUM(l.subtotal) AS subtotal, SUM(l."discountAmount") AS discount,
              SUM(l."taxAmount") AS tax,
@@ -114,13 +120,6 @@ export async function checkInvoiceAmounts(invoiceIds?: readonly number[], client
     ) AS found(problem)
     WHERE problem IS NOT NULL
     ORDER BY id`
-  return rows
-}
-
-export interface CreditNoteAmountProblem {
-  creditNoteId: number
-  number: string
-  problem: string
 }
 
 /**

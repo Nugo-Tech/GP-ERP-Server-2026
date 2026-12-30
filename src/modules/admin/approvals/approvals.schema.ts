@@ -5,6 +5,11 @@ export const approvalScreen = z.enum(APPROVAL_SCREEN_CODES)
 
 export const approvalScreenParams = z.object({ screen: approvalScreen })
 
+export const updateApprovalRuleBody = z.object({ isRequired: z.boolean() })
+
+/** The body of the reject route of every screen that uses approval. */
+export const rejectBody = z.object({ reason: z.string().trim().min(1, "Give a reason").max(500) })
+
 export const approvalRule = z.object({
   screen: approvalScreen,
   label: z.string(),
@@ -13,15 +18,7 @@ export const approvalRule = z.object({
 
 export const approvalRuleList = z.array(approvalRule)
 
-export const updateApprovalRuleBody = z.object({ isRequired: z.boolean() })
-
-export type UpdateApprovalRuleBody = z.infer<typeof updateApprovalRuleBody>
-
-// For the screens that use approval: the body of their reject route, and the decisions in their detail response.
-export const rejectBody = z.object({ reason: z.string().trim().min(1, "Give a reason").max(500) })
-
-export type RejectBody = z.infer<typeof rejectBody>
-
+/** A decision, in the detail response of every screen that uses approval. */
 export const approval = z.object({
   id: z.number().int(),
   decision: z.enum(["approved", "rejected", "requested", "withdrawn"]).describe("requested and withdrawn: an invoice's cancel request"),
@@ -32,3 +29,6 @@ export const approval = z.object({
 })
 
 export const approvalList = z.array(approval).describe("approve and reject decisions, oldest first")
+
+export type UpdateApprovalRuleBody = z.infer<typeof updateApprovalRuleBody>
+export type RejectBody = z.infer<typeof rejectBody>

@@ -18,7 +18,12 @@ export function partsOf(tx: Tx, repairId: number) {
   return tx.repairPart.findMany({
     where: { repairId, isDeleted: false },
     orderBy: { lineNo: "asc" },
-    select: { productId: true, quantity: true, trackingType: true, product: { select: { title: true, price: true, cost: true, warrantyMonths: true } } },
+    select: {
+      productId: true,
+      quantity: true,
+      trackingType: true,
+      product: { select: { title: true, price: true, cost: true, warrantyMonths: true } },
+    },
   })
 }
 

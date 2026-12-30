@@ -1,6 +1,6 @@
 import { z } from "zod"
-import { money, dateOnly } from "#http/fields.js"
-import { pageQuery, pageResult, documentListLimit, onlySearchesAbove100, searchText } from "#http/pagination.js"
+import { dateOnly, money } from "#http/fields.js"
+import { documentListLimit, onlySearchesAbove100, pageQuery, pageResult, searchText } from "#http/pagination.js"
 import { quotationStatus, referenceLink } from "#modules/sales/quotations/quotations.schema.js"
 import { serialNumberText } from "#modules/warehouse/serial-items/serial-items.schema.js"
 import { customerProblems, type CustomerFields } from "./troubleshoots.rules.js"
@@ -20,7 +20,9 @@ const dateTime = z
   })
   .meta({ type: "string", format: "date-time", example: "2026-12-08T09:30:00+05:30" })
 
-export const troubleshootIdParams = z.object({ id: intId })
+const batteryCell = z.object({ cell: text(20), voltage: text(20) })
+/** The battery cells measured (a JSON column, read back through this). */
+export const batteryCellVoltages = z.array(batteryCell).max(32)
 
 export const troubleshootStatus = z
   .enum(["inProgress", "replacementConfirmed", "emailSent", "invoiced", "issued", "cancelled"])
@@ -30,153 +32,7 @@ export const troubleshootStatus = z
       "issued: the replacement left); cancelled, with a reason, before it is invoiced",
   )
 
-const person = z.object({ id: z.string(), name: z.string() })
-
-/** One step of a troubleshoot's history (oldest first). */
-export const troubleshootEvent = z.object({
-  id: z.number().int(),
-  action: z.enum([
-    "created",
-    "replacementConfirmed",
-    "emailSent",
-    "feeSet",
-    "cancelled",
-    "invoiceCreated",
-    "paymentConfirmed",
-    "creditConfirmed",
-    "confirmationUndone",
-    "invoiced",
-    "issued",
-    "invoiceCancelled",
-    "quotationCreated",
-    "quotationPaymentConfirmed",
-    "quotationCreditConfirmed",
-    "quotationConfirmationUndone",
-    "quotationCancelled",
-  ]),
-  fromStatus: troubleshootStatus.nullable().describe("The status before; null when it was saved"),
-  toStatus: troubleshootStatus,
-  detail: z
-    .string()
-    .nullable()
-    .describe("cancelled, invoiceCancelled, quotationCancelled: the reason; emailSent: who it went to; feeSet: the new fee; the invoice's and quotation's steps: its number"),
-  creator: person.nullable(),
-  createdAt: z.date(),
-})
-
-const batteryCell = z.object({ cell: text(20), voltage: text(20) })
-/** The battery cells measured (a JSON column, read back through this). */
-export const batteryCellVoltages = z.array(batteryCell).max(32)
-
-// A list row.
-export const troubleshootSummary = z.object({
-  id: z.number().int(),
-  troubleshootNumber: z.string().describe("TS26DEC01000001"),
-  isNonGp: z.boolean().describe("Bought elsewhere: the customer is typed, not picked"),
-  customerId: z.string().nullable(),
-  customer: z.object({ id: z.string(), code: z.string(), name: z.string() }).nullable(),
-  customerName: z.string().nullable().describe("Non-GP: typed"),
-  customerPhone: z.string().nullable(),
-  customerEmail: z.string().nullable(),
-  oldInvoiceId: z.number().int().nullable().describe("GP: the invoice the unit was sold on"),
-  oldInvoiceNumber: z.string().nullable(),
-  serialItemId: z.number().int().nullable().describe("The faulty unit, when the system knows it"),
-  serialNumber: z.string().nullable(),
-  productId: z.string().nullable(),
-  model: z.string(),
-  reportedAt: z.date(),
-  installerName: z.string(),
-  city: z.string(),
-  manufacturerReference: z.string().nullable(),
-  fee: money.nullable().describe("What the customer pays for the claim, without VAT; null: no fee"),
-  status: troubleshootStatus,
-  confirmedBy: z.string().nullable(),
-  confirmedAt: z.date().nullable(),
-  emailSentBy: z.string().nullable(),
-  emailSentAt: z.date().nullable().describe("When the last replacement email was sent"),
-  emailTo: z.string().nullable(),
-  cancelReason: z.string().nullable(),
-  cancelledBy: z.string().nullable(),
-  cancelledAt: z.date().nullable(),
-  branchId: z.number().int().describe("The branch of the user who made it; GET /branches has its name"),
-  createdBy: z.string().nullable(),
-  creator: person.nullable(),
-  createdAt: z.date(),
-  modifiedBy: z.string().nullable(),
-  modifiedAt: z.date().nullable(),
-  isDeleted: z.boolean(),
-})
-
-export const troubleshoot = troubleshootSummary.extend({
-  customer: z
-    .object({ id: z.string(), code: z.string(), name: z.string(), phones: z.array(z.string()), email: z.string().nullable() })
-    .nullable()
-    .describe("GP unit: the customer, with what the printed report shows"),
-  product: z.object({ sku: z.string(), title: z.string() }).nullable(),
-  installationDate: dateOnly,
-  distributorName: z.string(),
-  country: z.string(),
-  gridStandard: z.string().nullable(),
-  softwareVersion: z.string().nullable(),
-  dcInsulationOk: z.boolean().nullable(),
-  errorDisplay: z.string().nullable(),
-  errorCode: z.string().nullable(),
-  errorMessage: z.string().nullable(),
-  ledPower: z.boolean(),
-  ledOperation: z.boolean(),
-  ledAlarm: z.boolean(),
-  displayOn: z.boolean().nullable(),
-  acVoltageL1: z.string().nullable(),
-  acVoltageL2: z.string().nullable(),
-  acVoltageL3: z.string().nullable(),
-  acVoltageNPe: z.string().nullable(),
-  gridPhase: z.enum(["single", "three"]).nullable(),
-  gridSystem: z.enum(["TT", "TN", "IT"]).nullable(),
-  pvVoltageDc1: z.string().nullable(),
-  pvVoltageDc2: z.string().nullable(),
-  pvVoltageDc3: z.string().nullable(),
-  pvVoltageDc4: z.string().nullable(),
-  batteryVoltage: z.string().nullable(),
-  batteryCellVoltages,
-  technicianName: z.string().nullable(),
-  technicianPhone: z.string().nullable(),
-  technicianEmail: z.string().nullable(),
-  installerComments: z.array(z.string()),
-  endUserName: z.string().nullable(),
-  endUserPhone: z.string().nullable(),
-  endUserEmail: z.string().nullable(),
-  emailCc: z.array(z.string()),
-  emailSubject: z.string().nullable(),
-  emailBody: z.string().nullable(),
-  confirmer: person.nullable(),
-  emailSender: person.nullable(),
-  canceller: person.nullable(),
-  faultyUnitReceived: z.boolean().describe("The faulty unit was taken back (set with the warranty invoice)"),
-  letterReceived: z.boolean().describe("The customer's signed acceptance letter was received"),
-  quotations: z
-    .array(z.object({ id: z.number().int(), quotationNumber: z.string(), status: quotationStatus, grandTotal: money }))
-    .describe("Its warranty quotations (GET /warranty-quotations/:id), newest first; at most one is open (active, expired or confirmed)"),
-  invoices: z
-    .array(
-      z.object({
-        id: z.number().int(),
-        draftNumber: z.string(),
-        invoiceNumber: z.string().nullable(),
-        status: z.enum(["draft", "prepared", "paymentConfirmed", "creditConfirmed", "finalized", "cancelled", "cancelledAfterPrepared", "cancelledAfterFinalized"]),
-        grandTotal: money,
-      }),
-    )
-    .describe("Its warranty invoices, newest first; one at most isn't cancelled (GET /warranty-invoices/:id)"),
-  faultyWarrantyEndsAt: dateOnly
-    .nullable()
-    .describe("When the faulty unit's warranty ends (its sale's line, or a previous replacement's): the warranty invoice's rest choice; null when unknown"),
-  oldInvoiceFinalizedAt: z.date().nullable().describe("When the faulty unit was sold (its invoice's date)"),
-  events: z.array(troubleshootEvent).describe("The history, oldest first"),
-})
-
-export const troubleshootPage = pageResult(troubleshootSummary)
-
-export const troubleshootSummaryList = z.array(troubleshootSummary)
+export const troubleshootIdParams = z.object({ id: intId })
 
 export const troubleshootIdsQuery = z.object({
   ids: z
@@ -331,6 +187,150 @@ export const sendEmailBody = z.object({
   subject: text(300),
   body: text(20_000).describe("Plain text; blank lines separate paragraphs. The signature is added by the server"),
 })
+
+const person = z.object({ id: z.string(), name: z.string() })
+
+/** One step of a troubleshoot's history (oldest first). */
+export const troubleshootEvent = z.object({
+  id: z.number().int(),
+  action: z.enum([
+    "created",
+    "replacementConfirmed",
+    "emailSent",
+    "feeSet",
+    "cancelled",
+    "invoiceCreated",
+    "paymentConfirmed",
+    "creditConfirmed",
+    "confirmationUndone",
+    "invoiced",
+    "issued",
+    "invoiceCancelled",
+    "quotationCreated",
+    "quotationPaymentConfirmed",
+    "quotationCreditConfirmed",
+    "quotationConfirmationUndone",
+    "quotationCancelled",
+  ]),
+  fromStatus: troubleshootStatus.nullable().describe("The status before; null when it was saved"),
+  toStatus: troubleshootStatus,
+  detail: z
+    .string()
+    .nullable()
+    .describe("cancelled, invoiceCancelled, quotationCancelled: the reason; emailSent: who it went to; feeSet: the new fee; the invoice's and quotation's steps: its number"),
+  creator: person.nullable(),
+  createdAt: z.date(),
+})
+
+// A list row.
+export const troubleshootSummary = z.object({
+  id: z.number().int(),
+  troubleshootNumber: z.string().describe("TS26DEC01000001"),
+  isNonGp: z.boolean().describe("Bought elsewhere: the customer is typed, not picked"),
+  customerId: z.string().nullable(),
+  customer: z.object({ id: z.string(), code: z.string(), name: z.string() }).nullable(),
+  customerName: z.string().nullable().describe("Non-GP: typed"),
+  customerPhone: z.string().nullable(),
+  customerEmail: z.string().nullable(),
+  oldInvoiceId: z.number().int().nullable().describe("GP: the invoice the unit was sold on"),
+  oldInvoiceNumber: z.string().nullable(),
+  serialItemId: z.number().int().nullable().describe("The faulty unit, when the system knows it"),
+  serialNumber: z.string().nullable(),
+  productId: z.string().nullable(),
+  model: z.string(),
+  reportedAt: z.date(),
+  installerName: z.string(),
+  city: z.string(),
+  manufacturerReference: z.string().nullable(),
+  fee: money.nullable().describe("What the customer pays for the claim, without VAT; null: no fee"),
+  status: troubleshootStatus,
+  confirmedBy: z.string().nullable(),
+  confirmedAt: z.date().nullable(),
+  emailSentBy: z.string().nullable(),
+  emailSentAt: z.date().nullable().describe("When the last replacement email was sent"),
+  emailTo: z.string().nullable(),
+  cancelReason: z.string().nullable(),
+  cancelledBy: z.string().nullable(),
+  cancelledAt: z.date().nullable(),
+  branchId: z.number().int().describe("The branch of the user who made it; GET /branches has its name"),
+  createdBy: z.string().nullable(),
+  creator: person.nullable(),
+  createdAt: z.date(),
+  modifiedBy: z.string().nullable(),
+  modifiedAt: z.date().nullable(),
+  isDeleted: z.boolean(),
+})
+
+export const troubleshoot = troubleshootSummary.extend({
+  customer: z
+    .object({ id: z.string(), code: z.string(), name: z.string(), phones: z.array(z.string()), email: z.string().nullable() })
+    .nullable()
+    .describe("GP unit: the customer, with what the printed report shows"),
+  product: z.object({ sku: z.string(), title: z.string() }).nullable(),
+  installationDate: dateOnly,
+  distributorName: z.string(),
+  country: z.string(),
+  gridStandard: z.string().nullable(),
+  softwareVersion: z.string().nullable(),
+  dcInsulationOk: z.boolean().nullable(),
+  errorDisplay: z.string().nullable(),
+  errorCode: z.string().nullable(),
+  errorMessage: z.string().nullable(),
+  ledPower: z.boolean(),
+  ledOperation: z.boolean(),
+  ledAlarm: z.boolean(),
+  displayOn: z.boolean().nullable(),
+  acVoltageL1: z.string().nullable(),
+  acVoltageL2: z.string().nullable(),
+  acVoltageL3: z.string().nullable(),
+  acVoltageNPe: z.string().nullable(),
+  gridPhase: z.enum(["single", "three"]).nullable(),
+  gridSystem: z.enum(["TT", "TN", "IT"]).nullable(),
+  pvVoltageDc1: z.string().nullable(),
+  pvVoltageDc2: z.string().nullable(),
+  pvVoltageDc3: z.string().nullable(),
+  pvVoltageDc4: z.string().nullable(),
+  batteryVoltage: z.string().nullable(),
+  batteryCellVoltages,
+  technicianName: z.string().nullable(),
+  technicianPhone: z.string().nullable(),
+  technicianEmail: z.string().nullable(),
+  installerComments: z.array(z.string()),
+  endUserName: z.string().nullable(),
+  endUserPhone: z.string().nullable(),
+  endUserEmail: z.string().nullable(),
+  emailCc: z.array(z.string()),
+  emailSubject: z.string().nullable(),
+  emailBody: z.string().nullable(),
+  confirmer: person.nullable(),
+  emailSender: person.nullable(),
+  canceller: person.nullable(),
+  faultyUnitReceived: z.boolean().describe("The faulty unit was taken back (set with the warranty invoice)"),
+  letterReceived: z.boolean().describe("The customer's signed acceptance letter was received"),
+  quotations: z
+    .array(z.object({ id: z.number().int(), quotationNumber: z.string(), status: quotationStatus, grandTotal: money }))
+    .describe("Its warranty quotations (GET /warranty-quotations/:id), newest first; at most one is open (active, expired or confirmed)"),
+  invoices: z
+    .array(
+      z.object({
+        id: z.number().int(),
+        draftNumber: z.string(),
+        invoiceNumber: z.string().nullable(),
+        status: z.enum(["draft", "prepared", "paymentConfirmed", "creditConfirmed", "finalized", "cancelled", "cancelledAfterPrepared", "cancelledAfterFinalized"]),
+        grandTotal: money,
+      }),
+    )
+    .describe("Its warranty invoices, newest first; one at most isn't cancelled (GET /warranty-invoices/:id)"),
+  faultyWarrantyEndsAt: dateOnly
+    .nullable()
+    .describe("When the faulty unit's warranty ends (its sale's line, or a previous replacement's): the warranty invoice's rest choice; null when unknown"),
+  oldInvoiceFinalizedAt: z.date().nullable().describe("When the faulty unit was sold (its invoice's date)"),
+  events: z.array(troubleshootEvent).describe("The history, oldest first"),
+})
+
+export const troubleshootPage = pageResult(troubleshootSummary)
+
+export const troubleshootSummaryList = z.array(troubleshootSummary)
 
 /** The email as it would be sent now, for the Send Email page to show and change. */
 export const emailDraft = z.object({

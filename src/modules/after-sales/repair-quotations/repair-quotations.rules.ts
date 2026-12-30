@@ -53,7 +53,8 @@ export interface InvoiceStart {
 
 /**
  * How an invoice made from a quotation starts: confirmed by the same person at the same time, so nobody confirms the
- * same payment twice. A free one (0.00) has nothing to confirm and starts as a draft (canFinalize). A `problem` when the old system didn't say who confirmed an imported one; null when it isn't confirmed.
+ * same payment twice. A free one (0.00) has nothing to confirm and starts as a draft (canFinalize). A `problem` when the
+ * old system didn't say who confirmed an imported one; null when it isn't confirmed.
  */
 export function invoiceStart({ status, grandTotal, confirmedById, confirmedAt }: QuotedConfirmation): InvoiceStart | { problem: string } | null {
   if (grandTotal.isZero()) return { status: "draft", confirmedBy: null, confirmedAt: null }
@@ -121,16 +122,18 @@ export interface AgreedChange {
   prices?: readonly { productId: string; unitPrice: Prisma.Decimal }[]
 }
 
+function isSameCharge(a: Prisma.Decimal | null, b: Prisma.Decimal | null) {
+  if (a === null || b === null) return a === b
+  return a.equals(b)
+}
+
 /** Whether an edit changes what the quotation agreed: the customer, a price or the charge. Sending the same isn't a change. */
 export function changesAgreed(
   sent: AgreedChange,
   agreed: { customerId: string; serviceCharge: Prisma.Decimal | null; lines: readonly { productId: string; unitPrice: Prisma.Decimal }[] },
 ) {
   if (sent.customerId !== undefined && sent.customerId !== agreed.customerId) return true
-  if (sent.serviceCharge !== undefined) {
-    const same = sent.serviceCharge === null || agreed.serviceCharge === null ? sent.serviceCharge === agreed.serviceCharge : sent.serviceCharge.equals(agreed.serviceCharge)
-    if (!same) return true
-  }
+  if (sent.serviceCharge !== undefined && !isSameCharge(sent.serviceCharge, agreed.serviceCharge)) return true
   return (sent.prices ?? []).some((price) => {
     const lines = agreed.lines.filter((line) => line.productId === price.productId)
     return lines.length === 0 || lines.some((line) => !line.unitPrice.equals(price.unitPrice))

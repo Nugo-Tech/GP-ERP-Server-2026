@@ -5,6 +5,29 @@ import { quotationTotals, serviceTotals, type LineAmounts } from "#money/lineAmo
 // (step 16) can change it cheaply. Plain functions with no database access, so repair-invoices.rules.test.ts can check
 // them directly.
 
+/** Not cancelled and not finalized: a repair has at most one invoice that isn't cancelled (Invoice_repairId_live_key). */
+export const OPEN_STATUSES = ["draft", "paymentConfirmed", "creditConfirmed"] as const satisfies readonly InvoiceStatus[]
+export const LIVE_STATUSES = [...OPEN_STATUSES, "finalized"] as const satisfies readonly InvoiceStatus[]
+
+/** Which status each action needs: draft → confirmed (payment or credit) → finalized (canFinalize); undo goes back to draft. */
+export const ALLOWED_FROM = {
+  edit: ["draft"],
+  confirm: ["draft"],
+  undoConfirmation: ["paymentConfirmed", "creditConfirmed"],
+  cancel: LIVE_STATUSES,
+} as const satisfies Record<string, readonly InvoiceStatus[]>
+
+export const STATUS_WORDS: Record<InvoiceStatus, string> = {
+  draft: "a draft",
+  prepared: "prepared",
+  paymentConfirmed: "payment confirmed",
+  creditConfirmed: "credit confirmed",
+  finalized: "finalized",
+  cancelled: "cancelled",
+  cancelledAfterPrepared: "cancelled",
+  cancelledAfterFinalized: "cancelled",
+}
+
 /**
  * A repair invoice's totals (D22, approved by the owner 2026-12-08): its part lines, each priced as a sales line
  * without a discount (`lineAmounts`), plus the service charge with VAT, as a service invoice prices it
@@ -38,8 +61,8 @@ export function partPrices(
 ): { prices: Prisma.Decimal[] } | { problem: string } {
   const stranger = sent.find((price) => !parts.some((part) => part.productId === price.productId))
   if (stranger) return { problem: `Product ${stranger.productId} isn't one of the repair's spare parts` }
-  const find = (list: readonly PartPrice[], productId: string) => list.find((price) => price.productId === productId)?.unitPrice
-  return { prices: parts.map((part) => find(sent, part.productId) ?? find(current, part.productId) ?? part.price) }
+  const priceIn = (list: readonly PartPrice[], productId: string) => list.find((price) => price.productId === productId)?.unitPrice
+  return { prices: parts.map((part) => priceIn(sent, part.productId) ?? priceIn(current, part.productId) ?? part.price) }
 }
 
 /**
@@ -62,18 +85,6 @@ export function changesPrices(
   return priced.prices.some((price, index) => !price.equals(kept.prices[index]!))
 }
 
-/** Not cancelled and not finalized: a repair has at most one invoice that isn't cancelled (Invoice_repairId_live_key). */
-export const OPEN_STATUSES = ["draft", "paymentConfirmed", "creditConfirmed"] as const satisfies readonly InvoiceStatus[]
-export const LIVE_STATUSES = [...OPEN_STATUSES, "finalized"] as const satisfies readonly InvoiceStatus[]
-
-/** Which status each action needs: draft → confirmed (payment or credit) → finalized (canFinalize); undo goes back to draft. */
-export const ALLOWED_FROM = {
-  edit: ["draft"],
-  confirm: ["draft"],
-  undoConfirmation: ["paymentConfirmed", "creditConfirmed"],
-  cancel: LIVE_STATUSES,
-} as const satisfies Record<string, readonly InvoiceStatus[]>
-
 /**
  * Whether a repair's or warranty claim's invoice may be finalized from `status`: once its payment or credit is confirmed,
  * or straight from its draft when it is 0.00, with nothing to pay.
@@ -84,17 +95,6 @@ export function canFinalize(status: InvoiceStatus, grandTotal: Prisma.Decimal) {
 
 /** Whether a repair invoice still lacks its payment method: only a free one (0.00) may have none. */
 export const lacksMethod = (grandTotal: Prisma.Decimal, method: InvoicePaymentMethod | null) => method === null && !grandTotal.isZero()
-
-export const STATUS_WORDS: Record<InvoiceStatus, string> = {
-  draft: "a draft",
-  prepared: "prepared",
-  paymentConfirmed: "payment confirmed",
-  creditConfirmed: "credit confirmed",
-  finalized: "finalized",
-  cancelled: "cancelled",
-  cancelledAfterPrepared: "cancelled",
-  cancelledAfterFinalized: "cancelled",
-}
 
 /**
  * Why the payment method doesn't fit the confirmation, or null (also CHECK Invoice_confirmation_check): credit is

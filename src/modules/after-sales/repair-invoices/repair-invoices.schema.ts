@@ -18,6 +18,75 @@ const amount = money.refine((value) => value.gte(0), "Must be 0 or more").refine
 
 export const repairInvoiceIdParams = z.object({ id: intId })
 
+export const repairInvoiceIdsQuery = z.object({
+  ids: z
+    .string()
+    .regex(/^[1-9]\d*(,[1-9]\d*)*$/, "Comma-separated invoice ids")
+    .transform((list) => [...new Set(list.split(",").map(Number))])
+    .pipe(z.array(z.number().int().max(2147483647)).max(100))
+    .describe("Comma-separated invoice ids, at most 100 (ids of other invoices are left out)"),
+})
+
+export const listRepairInvoicesQuery = pageQuery
+  .extend({
+    limit: documentListLimit,
+    q: searchText
+      .optional()
+      .describe("Every word (3+ characters) must match part of the invoice or draft number, the quotation, repair or note number, or the customer's code or name"),
+    since: dateOnly.optional().describe("Created on or after this day (UTC), plus every older draft: a list's usual window"),
+    status: invoiceStatus.optional(),
+  })
+  .refine(...onlySearchesAbove100)
+
+export const partPriceInput = z.object({
+  productId: productId.describe("One of the repair's spare parts"),
+  unitPrice: amount.describe("Without VAT"),
+})
+
+const repairInvoiceFields = z.object({
+  customerId: customerId.describe("Who pays. Left out on create: the note's customer (a non-GP note has none: required)"),
+  paymentMethod: paymentMethod.nullable().describe("How it was paid (it is invoiced once paid). Only a free invoice (0.00) may have none (400)"),
+  paymentDetails: text(200).nullable().describe("Cheque number and bank, or the bank of a transfer"),
+  dueDate: dateOnly.describe("Today when left out on create"),
+  notes: text(2000).nullable().describe("Internal, not printed"),
+  serviceCharge: amount.describe("Without VAT. Left out on create: the repair's"),
+  prices: z
+    .array(partPriceInput)
+    .max(100)
+    .refine((prices) => new Set(prices.map((price) => price.productId)).size === prices.length, "Each product once")
+    .describe("Prices of the repair's spare parts to set. A part left out keeps its price (on create: its product's)"),
+})
+
+export const createRepairInvoiceBody = repairInvoiceFields
+  .extend({
+    repairId: intId.describe("A completed repair without an invoice that isn't cancelled"),
+    quotationId: intId
+      .optional()
+      .describe("The repair's quotation (GET /repair-quotations), confirmed, or 0.00: the customer, prices and charge are then its own, so they aren't sent"),
+    customerId: repairInvoiceFields.shape.customerId.optional(),
+    paymentMethod: repairInvoiceFields.shape.paymentMethod.default(null),
+    paymentDetails: repairInvoiceFields.shape.paymentDetails.default(null),
+    dueDate: repairInvoiceFields.shape.dueDate.optional(),
+    notes: repairInvoiceFields.shape.notes.default(null),
+    serviceCharge: repairInvoiceFields.shape.serviceCharge.optional(),
+    prices: repairInvoiceFields.shape.prices.default([]),
+  })
+  .superRefine((body, ctx) => {
+    for (const [field, message] of Object.entries(paymentProblems("service", body.paymentMethod, body.paymentDetails))) {
+      ctx.addIssue({ code: "custom", path: [field], message })
+    }
+    if (body.quotationId === undefined) return
+    for (const field of ["customerId", "serviceCharge", "prices"] as const) {
+      const sent = field === "prices" ? body.prices.length > 0 : body[field] !== undefined
+      if (sent) ctx.addIssue({ code: "custom", path: [field], message: "Comes from the quotation: leave it out" })
+    }
+  })
+
+// Drafts only. From the fields without defaults (see the pitfall in AGENTS.md).
+export const updateRepairInvoiceBody = repairInvoiceFields.partial()
+
+export const cancelRepairInvoiceBody = z.object({ reason: text(500).describe("Why it is cancelled") })
+
 const person = z.object({ id: z.string(), name: z.string() })
 
 // What a list row shows of the repair and its repair received note. Repair quotations show the same.
@@ -96,75 +165,6 @@ export const repairInvoice = repairInvoiceSummary.extend({
 export const repairInvoicePage = pageResult(repairInvoiceSummary)
 
 export const repairInvoiceSummaryList = z.array(repairInvoiceSummary)
-
-export const repairInvoiceIdsQuery = z.object({
-  ids: z
-    .string()
-    .regex(/^[1-9]\d*(,[1-9]\d*)*$/, "Comma-separated invoice ids")
-    .transform((list) => [...new Set(list.split(",").map(Number))])
-    .pipe(z.array(z.number().int().max(2147483647)).max(100))
-    .describe("Comma-separated invoice ids, at most 100 (ids of other invoices are left out)"),
-})
-
-export const listRepairInvoicesQuery = pageQuery
-  .extend({
-    limit: documentListLimit,
-    q: searchText
-      .optional()
-      .describe("Every word (3+ characters) must match part of the invoice or draft number, the quotation, repair or note number, or the customer's code or name"),
-    since: dateOnly.optional().describe("Created on or after this day (UTC), plus every older draft: a list's usual window"),
-    status: invoiceStatus.optional(),
-  })
-  .refine(...onlySearchesAbove100)
-
-export const partPriceInput = z.object({
-  productId: productId.describe("One of the repair's spare parts"),
-  unitPrice: amount.describe("Without VAT"),
-})
-
-const repairInvoiceFields = z.object({
-  customerId: customerId.describe("Who pays. Left out on create: the note's customer (a non-GP note has none: required)"),
-  paymentMethod: paymentMethod.nullable().describe("How it was paid (it is invoiced once paid). Only a free invoice (0.00) may have none (400)"),
-  paymentDetails: text(200).nullable().describe("Cheque number and bank, or the bank of a transfer"),
-  dueDate: dateOnly.describe("Today when left out on create"),
-  notes: text(2000).nullable().describe("Internal, not printed"),
-  serviceCharge: amount.describe("Without VAT. Left out on create: the repair's"),
-  prices: z
-    .array(partPriceInput)
-    .max(100)
-    .refine((prices) => new Set(prices.map((price) => price.productId)).size === prices.length, "Each product once")
-    .describe("Prices of the repair's spare parts to set. A part left out keeps its price (on create: its product's)"),
-})
-
-export const createRepairInvoiceBody = repairInvoiceFields
-  .extend({
-    repairId: intId.describe("A completed repair without an invoice that isn't cancelled"),
-    quotationId: intId
-      .optional()
-      .describe("The repair's quotation (GET /repair-quotations), confirmed, or 0.00: the customer, prices and charge are then its own, so they aren't sent"),
-    customerId: repairInvoiceFields.shape.customerId.optional(),
-    paymentMethod: repairInvoiceFields.shape.paymentMethod.default(null),
-    paymentDetails: repairInvoiceFields.shape.paymentDetails.default(null),
-    dueDate: repairInvoiceFields.shape.dueDate.optional(),
-    notes: repairInvoiceFields.shape.notes.default(null),
-    serviceCharge: repairInvoiceFields.shape.serviceCharge.optional(),
-    prices: repairInvoiceFields.shape.prices.default([]),
-  })
-  .superRefine((body, ctx) => {
-    for (const [field, message] of Object.entries(paymentProblems("service", body.paymentMethod, body.paymentDetails))) {
-      ctx.addIssue({ code: "custom", path: [field], message })
-    }
-    if (body.quotationId === undefined) return
-    for (const field of ["customerId", "serviceCharge", "prices"] as const) {
-      const sent = field === "prices" ? body.prices.length > 0 : body[field] !== undefined
-      if (sent) ctx.addIssue({ code: "custom", path: [field], message: "Comes from the quotation: leave it out" })
-    }
-  })
-
-// Drafts only. From the fields without defaults (see the pitfall in AGENTS.md).
-export const updateRepairInvoiceBody = repairInvoiceFields.partial()
-
-export const cancelRepairInvoiceBody = z.object({ reason: text(500).describe("Why it is cancelled") })
 
 export type ListRepairInvoicesQuery = z.infer<typeof listRepairInvoicesQuery>
 export type CreateRepairInvoiceBody = z.infer<typeof createRepairInvoiceBody>

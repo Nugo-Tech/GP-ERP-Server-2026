@@ -12,8 +12,8 @@ import { assertActiveCustomer } from "#modules/sales/invoices/invoices.service.j
 import { cancelledStatusOf, openQuotationStatuses } from "#modules/sales/quotations/quotations.rules.js"
 import { assertInvoicesCancelled, assertValidUntil } from "#modules/sales/quotations/quotations.service.js"
 import { ConfirmationMismatchError, RepairInvoiceExistsError } from "#modules/after-sales/repair-invoices/repair-invoices.errors.js"
-import { repairInvoiceTotals } from "#modules/after-sales/repair-invoices/repair-invoices.rules.js"
-import { liveInvoiceOf, lockJob, recordJob, type Job, type Tx } from "#modules/after-sales/repair-invoices/repair-invoices.service.jobs.js"
+import { repairInvoiceTotals, type PartPrice } from "#modules/after-sales/repair-invoices/repair-invoices.rules.js"
+import { findLiveInvoice, lockJob, recordJobStep, type Job, type Tx } from "#modules/after-sales/repair-invoices/repair-invoices.service.jobs.js"
 import { partsOf, priceParts, type PriceGuard } from "#modules/after-sales/repair-invoices/repair-invoices.service.lines.js"
 import { RepairStatusError } from "#modules/after-sales/repairs/repairs.errors.js"
 import { makesFree } from "#modules/after-sales/repairs/repairs.rules.js"
@@ -43,7 +43,7 @@ const noteSummary = {
   items: noteItems,
 } satisfies Prisma.RepairReceivedNoteSelect
 
-const summaryInclude = {
+const quotationSummaryInclude = {
   customer: { select: { id: true, code: true, name: true } },
   repair: { select: { id: true, repairNumber: true, status: true, repairReceivedNote: { select: noteSummary } } },
   confirmedBy: person,
@@ -51,8 +51,8 @@ const summaryInclude = {
 } satisfies Prisma.QuotationInclude
 
 // The detail also carries what the printed quotation shows: the customer's address, the repair and the item repaired.
-const detailInclude = {
-  ...summaryInclude,
+const quotationDetailInclude = {
+  ...quotationSummaryInclude,
   customer: {
     select: {
       id: true,
@@ -100,6 +100,52 @@ const detailInclude = {
   },
 } satisfies Prisma.QuotationInclude
 
+/** Locks the quotation's job (null when an imported one names no repair), then the quotation. 404 for any other quotation. */
+async function lockQuotation(tx: Tx, id: number) {
+  const found = await tx.quotation.findUnique({ where: { id }, select: { type: true, repairId: true, isDeleted: true } })
+  if (!found || found.isDeleted || found.type !== "service") throw new NotFoundError("Repair quotation", String(id))
+  const job = found.repairId === null ? null : await lockJob(tx, found.repairId)
+  await tx.$executeRaw`SELECT 1 FROM "Quotation" WHERE id = ${id} FOR UPDATE`
+  const quotation = await tx.quotation.findUniqueOrThrow({
+    where: { id },
+    select: { status: true, quotationNumber: true, customerId: true, quotationDate: true, validUntil: true, serviceCharge: true, grandTotal: true },
+  })
+  return { job, quotation }
+}
+
+/** The quotation's job: 409 QUOTATION_WITHOUT_DOCUMENT when an imported one names no repair. */
+function requireJob(job: Job | null, quotation: { quotationNumber: string }): Job {
+  if (job === null) throw new QuotationWithoutDocumentError(quotation.quotationNumber, "repair")
+  return job
+}
+
+/**
+ * The quotation's lines and header amounts, as its invoice would have them (priceParts, repairInvoiceTotals). A part
+ * already on it keeps the list price it was quoted against, as on a sales quotation.
+ */
+async function priceQuotation(
+  tx: Tx,
+  repairId: number,
+  prices: readonly PartPrice[],
+  current: readonly (PartPrice & { listPrice: Prisma.Decimal | null })[],
+  vatRate: number,
+  guard: Omit<PriceGuard, "key">,
+) {
+  const taxRate = new Prisma.Decimal(vatRate)
+  const priced = await priceParts(tx, repairId, prices, current, taxRate, { ...guard, key: "REPAIR_QUOTATIONS.CHANGE_PRICES" })
+  const lines = priced.map(({ part, line }) => {
+    const currentLine = current.find((candidate) => candidate.productId === part.productId)
+    return { ...line, listPrice: currentLine ? currentLine.listPrice : part.product.price }
+  })
+  const charge = guard.charge ?? guard.keptCharge
+  return { lines, header: { serviceCharge: charge, serviceTaxRate: taxRate, ...repairInvoiceTotals(lines, charge, taxRate) } }
+}
+
+/** Writes a step of the quotation to the job's history, whose statuses it doesn't change; nothing without a job. */
+async function recordStep(tx: Tx, job: Job | null, action: Parameters<typeof recordJobStep>[2], actor: Actor, reason?: string) {
+  if (job) await recordJobStep(tx, job, action, { note: job.note.status, repair: job.repair.status }, actor, reason)
+}
+
 export function listRepairQuotations({ q, since, status, ...page }: ListRepairQuotationsQuery) {
   const where: Prisma.QuotationWhereInput = {
     AND: [
@@ -124,18 +170,22 @@ export function listRepairQuotations({ q, since, status, ...page }: ListRepairQu
   }
   return paginate(
     page,
-    (args) => db.quotation.findMany({ where, include: summaryInclude, orderBy: { id: "desc" }, ...args }),
+    (args) => db.quotation.findMany({ where, include: quotationSummaryInclude, orderBy: { id: "desc" }, ...args }),
     () => db.quotation.count({ where }),
   )
 }
 
 /** List rows of just these repair quotations, e.g. the ones a live `repairQuotation` event named (others are left out). */
 export function listRepairQuotationsByIds(ids: number[]) {
-  return db.quotation.findMany({ where: { id: { in: ids }, type: "service", isDeleted: false }, include: summaryInclude, orderBy: { id: "desc" } })
+  return db.quotation.findMany({
+    where: { id: { in: ids }, type: "service", isDeleted: false },
+    include: quotationSummaryInclude,
+    orderBy: { id: "desc" },
+  })
 }
 
 export async function getRepairQuotation(id: number) {
-  const quotation = await db.quotation.findUnique({ where: { id }, include: detailInclude })
+  const quotation = await db.quotation.findUnique({ where: { id }, include: quotationDetailInclude })
   if (!quotation || quotation.isDeleted || quotation.type !== "service") throw new NotFoundError("Repair quotation", String(id))
   const isOpen = openQuotationStatuses.includes(quotation.status)
   return { ...quotation, partsChanged: isOpen && quotation.repair !== null && !sameGoods(quotation.items, quotation.repair.parts) }
@@ -147,38 +197,43 @@ export async function getRepairQuotation(id: number) {
  * has none: 400); the parts and the charge are priced as the repair invoice prices them.
  */
 export async function createRepairQuotation(
-  { repairId, customerId, prices, serviceCharge, quotationDate, ...data }: CreateRepairQuotationBody,
+  { repairId, customerId, prices, serviceCharge, quotationDate, ...fields }: CreateRepairQuotationBody,
   actor: Actor,
   granted: readonly PermissionKey[],
   requestKey?: string,
 ) {
   const settings = await getSettings()
   const day = quotationDate ?? today(settings.timezone)
-  assertValidUntil(day, data.validUntil)
+  assertValidUntil(day, fields.validUntil)
   const { id } = await db.$transaction(async (tx) => {
-    const made = await documentMadeWith(tx, "Quotation", requestKey)
-    if (made) return { id: made }
-    const { note, repair } = await lockJob(tx, repairId)
+    const existingQuotationId = await documentMadeWith(tx, "Quotation", requestKey)
+    if (existingQuotationId) return { id: existingQuotationId }
+    const job = await lockJob(tx, repairId)
+    const { note, repair } = job
     if (repair.status !== "inProgress" && repair.status !== "completed") throw new RepairStatusError(repair.repairNumber, repair.status, "quoted")
     await assertNoOpenQuotation(tx, { repairId }, repair.repairNumber, "edit or cancel it instead")
-    const invoice = await liveInvoiceOf(tx, repairId)
-    if (invoice) throw new RepairInvoiceExistsError(repair.repairNumber, invoice.invoiceNumber ?? invoice.draftNumber)
-    const billed = customerId ?? note.customerId
-    if (!billed) throw new BadRequestError("Pick the customer to bill: an item that isn't Gunda Power's has no customer record", { fields: { customerId: "Required" } })
-    await assertActiveCustomer(billed)
+    const liveInvoice = await findLiveInvoice(tx, repairId)
+    if (liveInvoice) throw new RepairInvoiceExistsError(repair.repairNumber, liveInvoice.invoiceNumber ?? liveInvoice.draftNumber)
+    const payingCustomerId = customerId ?? note.customerId
+    if (!payingCustomerId) {
+      throw new BadRequestError("Pick the customer to bill: an item that isn't Gunda Power's has no customer record", { fields: { customerId: "Required" } })
+    }
+    await assertActiveCustomer(payingCustomerId, tx)
 
     const kept = keptCharge(repair.serviceCharge, serviceCharge)
-    if (kept === null) throw new BadRequestError("Enter the service charge: the repair has none yet (0 when there is no charge)", { fields: { serviceCharge: "Required" } })
+    if (kept === null) {
+      throw new BadRequestError("Enter the service charge: the repair has none yet (0 when there is no charge)", { fields: { serviceCharge: "Required" } })
+    }
     if (repair.serviceCharge === null) assertChargeAllowed(makesFree(note.isNonGp, null, kept), granted)
     const priced = await priceQuotation(tx, repairId, prices, [], settings.vatRate, { charge: serviceCharge, keptCharge: kept, granted })
     const quotation = await tx.quotation.create({
       data: {
-        ...data,
+        ...fields,
         quotationNumber: await nextDocumentNumber(tx, "QT", actor.branchId),
         requestKey,
         type: "service",
         repairId,
-        customerId: billed,
+        customerId: payingCustomerId,
         salesManagerId: actor.id, // as on the repair invoice (D22): who makes it
         quotationDate: day,
         ...priced.header,
@@ -187,7 +242,7 @@ export async function createRepairQuotation(
       },
     })
     await tx.quotationItem.createMany({ data: priced.lines.map((line) => ({ ...line, quotationId: quotation.id, createdBy: actor.id })) })
-    await recordStep(tx, { note, repair }, "quotationCreated", actor)
+    await recordStep(tx, job, "quotationCreated", actor)
     return quotation
   })
   return getRepairQuotation(id)
@@ -200,7 +255,7 @@ export async function createRepairQuotation(
  */
 export async function updateRepairQuotation(
   id: number,
-  { prices, serviceCharge, ...data }: UpdateRepairQuotationBody,
+  { prices, serviceCharge, ...fields }: UpdateRepairQuotationBody,
   actor: Actor,
   granted: readonly PermissionKey[],
 ) {
@@ -209,24 +264,24 @@ export async function updateRepairQuotation(
     const { job, quotation } = await lockQuotation(tx, id)
     assertQuotationStatus(quotation, "edit", "edited")
     const { note, repair } = requireJob(job, quotation)
-    assertValidUntil(data.quotationDate ?? quotation.quotationDate, data.validUntil === undefined ? quotation.validUntil : data.validUntil)
-    if (data.customerId !== undefined && data.customerId !== quotation.customerId) await assertActiveCustomer(data.customerId)
+    assertValidUntil(fields.quotationDate ?? quotation.quotationDate, fields.validUntil === undefined ? quotation.validUntil : fields.validUntil)
+    if (fields.customerId !== undefined && fields.customerId !== quotation.customerId) await assertActiveCustomer(fields.customerId, tx)
 
     const modified = { modifiedBy: actor.id, modifiedAt: new Date() }
     let header = {}
     if (prices !== undefined || serviceCharge !== undefined) {
-      const current = await tx.quotationItem.findMany({
+      const currentLines = await tx.quotationItem.findMany({
         where: { quotationId: id, isDeleted: false },
         select: { productId: true, unitPrice: true, listPrice: true },
       })
       if (repair.serviceCharge === null) assertChargeAllowed(makesFree(note.isNonGp, quotation.serviceCharge, serviceCharge), granted)
       const kept = keptCharge(repair.serviceCharge, serviceCharge, quotation.serviceCharge)!
-      const priced = await priceQuotation(tx, repair.id, prices ?? [], current, vatRate, { charge: serviceCharge, keptCharge: kept, granted })
+      const priced = await priceQuotation(tx, repair.id, prices ?? [], currentLines, vatRate, { charge: serviceCharge, keptCharge: kept, granted })
       await tx.quotationItem.updateMany({ where: { quotationId: id, isDeleted: false }, data: { isDeleted: true, ...modified } })
       await tx.quotationItem.createMany({ data: priced.lines.map((line) => ({ ...line, quotationId: id, createdBy: actor.id })) })
       header = priced.header
     }
-    await tx.quotation.update({ where: { id }, data: { ...data, ...header, ...modified } })
+    await tx.quotation.update({ where: { id }, data: { ...fields, ...header, ...modified } })
   })
   return getRepairQuotation(id)
 }
@@ -292,52 +347,4 @@ export async function cancelRepairQuotation(id: number, reason: string, actor: A
     await recordStep(tx, job, "quotationCancelled", actor, reason)
   })
   return getRepairQuotation(id)
-}
-
-// ─── Helpers ───
-
-/** Locks the quotation's job (null when an imported one names no repair), then the quotation. 404 for any other quotation. */
-async function lockQuotation(tx: Tx, id: number) {
-  const found = await tx.quotation.findUnique({ where: { id }, select: { type: true, repairId: true, isDeleted: true } })
-  if (!found || found.isDeleted || found.type !== "service") throw new NotFoundError("Repair quotation", String(id))
-  const job = found.repairId === null ? null : await lockJob(tx, found.repairId)
-  await tx.$executeRaw`SELECT 1 FROM "Quotation" WHERE id = ${id} FOR UPDATE`
-  const quotation = await tx.quotation.findUniqueOrThrow({
-    where: { id },
-    select: { status: true, quotationNumber: true, customerId: true, quotationDate: true, validUntil: true, serviceCharge: true, grandTotal: true },
-  })
-  return { job, quotation }
-}
-
-/** The quotation's job: 409 QUOTATION_WITHOUT_DOCUMENT when an imported one names no repair. */
-function requireJob(job: Job | null, quotation: { quotationNumber: string }): Job {
-  if (job === null) throw new QuotationWithoutDocumentError(quotation.quotationNumber, "repair")
-  return job
-}
-
-/**
- * The quotation's lines and header amounts, as its invoice would have them (priceParts, repairInvoiceTotals). A part
- * already on it keeps the list price it was quoted against, as on a sales quotation.
- */
-async function priceQuotation(
-  tx: Tx,
-  repairId: number,
-  prices: UpdateRepairQuotationBody["prices"] & object,
-  current: readonly { productId: string; unitPrice: Prisma.Decimal; listPrice: Prisma.Decimal | null }[],
-  vatRate: number,
-  guard: Omit<PriceGuard, "key">,
-) {
-  const taxRate = new Prisma.Decimal(vatRate)
-  const priced = await priceParts(tx, repairId, prices, current, taxRate, { ...guard, key: "REPAIR_QUOTATIONS.CHANGE_PRICES" })
-  const lines = priced.map(({ part, line }) => {
-    const saved = current.find((row) => row.productId === part.productId)
-    return { ...line, listPrice: saved ? saved.listPrice : part.product.price }
-  })
-  const charge = guard.charge ?? guard.keptCharge
-  return { lines, header: { serviceCharge: charge, serviceTaxRate: taxRate, ...repairInvoiceTotals(lines, charge, taxRate) } }
-}
-
-/** Writes a step of the quotation to the job's history, whose statuses it doesn't change; nothing without a job. */
-async function recordStep(tx: Tx, job: Job | null, action: Parameters<typeof recordJob>[2], actor: Actor, reason?: string) {
-  if (job) await recordJob(tx, job, action, { note: job.note.status, repair: job.repair.status }, actor, reason)
 }

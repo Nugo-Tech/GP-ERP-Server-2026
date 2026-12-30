@@ -1,6 +1,6 @@
 import { z } from "zod"
 import { dateOnly, money, quantityInput } from "#http/fields.js"
-import { pageQuery, pageResult, documentListLimit, onlySearchesAbove100, searchText } from "#http/pagination.js"
+import { documentListLimit, onlySearchesAbove100, pageQuery, pageResult, searchText } from "#http/pagination.js"
 import { quotationItem, quotationStatus } from "#modules/sales/quotations/quotations.schema.js"
 import { quotationDetailFields, quotationSummaryFields } from "#modules/after-sales/repair-quotations/repair-quotations.schema.js"
 import { claimSummary } from "#modules/after-sales/warranty-invoices/warranty-invoices.schema.js"
@@ -15,30 +15,6 @@ const text = (max: number) => z.string().trim().min(1).max(max)
 const fee = money.refine((value) => value.gt(0), "Must be more than 0").refine((value) => value.decimalPlaces() <= 2, "At most 2 decimals")
 
 export const warrantyQuotationIdParams = z.object({ id: intId })
-
-// A list row.
-export const warrantyQuotationSummary = quotationSummaryFields.extend({
-  warrantyClaimId: z.number().int().nullable().describe("null only on an imported one that names no claim: it can only be read and cancelled"),
-  warrantyClaim: claimSummary.nullable(),
-  serviceCharge: money.nullable().describe("The claim's fee, without VAT; null: no fee (the quotation is 0.00)"),
-  serviceTaxRate: money.nullable().describe("VAT percent on the fee: the settings' rate, or 0 when no VAT is added; null without a fee"),
-})
-
-export const warrantyQuotation = warrantyQuotationSummary.extend({
-  ...quotationDetailFields.shape,
-  items: z.array(quotationItem).describe("The replacement products, each at 0.00; the warranty each gets is chosen on the invoice"),
-  warrantyClaim: claimSummary
-    .extend({
-      fee: money.nullable().describe("The claim's own, without VAT"),
-      oldInvoiceNumber: z.string().nullable().describe("The invoice the faulty unit was sold on"),
-      oldInvoiceFinalizedAt: z.date().nullable().describe("When the faulty unit was sold (its invoice's date)"),
-    })
-    .nullable(),
-})
-
-export const warrantyQuotationPage = pageResult(warrantyQuotationSummary)
-
-export const warrantyQuotationSummaryList = z.array(warrantyQuotationSummary)
 
 export const warrantyQuotationIdsQuery = z.object({
   ids: z
@@ -96,6 +72,30 @@ export const createWarrantyQuotationBody = warrantyQuotationFields.extend({
 export const updateWarrantyQuotationBody = warrantyQuotationFields.partial()
 
 export const cancelWarrantyQuotationBody = z.object({ reason: text(500).describe("Why it is cancelled") })
+
+// A list row.
+export const warrantyQuotationSummary = quotationSummaryFields.extend({
+  warrantyClaimId: z.number().int().nullable().describe("null only on an imported one that names no claim: it can only be read and cancelled"),
+  warrantyClaim: claimSummary.nullable(),
+  serviceCharge: money.nullable().describe("The claim's fee, without VAT; null: no fee (the quotation is 0.00)"),
+  serviceTaxRate: money.nullable().describe("VAT percent on the fee: the settings' rate, or 0 when no VAT is added; null without a fee"),
+})
+
+export const warrantyQuotation = warrantyQuotationSummary.extend({
+  ...quotationDetailFields.shape,
+  items: z.array(quotationItem).describe("The replacement products, each at 0.00; the warranty each gets is chosen on the invoice"),
+  warrantyClaim: claimSummary
+    .extend({
+      fee: money.nullable().describe("The claim's own, without VAT"),
+      oldInvoiceNumber: z.string().nullable().describe("The invoice the faulty unit was sold on"),
+      oldInvoiceFinalizedAt: z.date().nullable().describe("When the faulty unit was sold (its invoice's date)"),
+    })
+    .nullable(),
+})
+
+export const warrantyQuotationPage = pageResult(warrantyQuotationSummary)
+
+export const warrantyQuotationSummaryList = z.array(warrantyQuotationSummary)
 
 export type ListWarrantyQuotationsQuery = z.infer<typeof listWarrantyQuotationsQuery>
 export type CreateWarrantyQuotationBody = z.infer<typeof createWarrantyQuotationBody>

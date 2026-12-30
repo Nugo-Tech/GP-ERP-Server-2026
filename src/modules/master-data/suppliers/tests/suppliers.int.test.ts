@@ -7,7 +7,7 @@ let app: App
 let user: TestUser // can view, create, edit and delete suppliers
 let viewer: TestUser // can only view them
 const stamp = Date.now()
-const code = `TEST-${stamp}` // test rows' codes start with TEST-, so afterAll can remove them
+const code = `TEST-C${stamp}` // test rows' codes start with TEST-, so afterAll can remove them
 const name = `Test Supplier ${stamp}` // unique, so ?q= finds only this test's supplier
 const body = { code, name, country: "LKA" }
 
@@ -63,6 +63,24 @@ describe("suppliers", () => {
     expect(after.json().data[0].name).toBe(`${name} Ltd`)
   })
 
+  it("searches by code, whatever its case", async () => {
+    const res = await app.inject({ url: `/api/v1/suppliers?q=${code.toLowerCase()}`, headers: { cookie: viewer.cookie } })
+    expect(res.json()).toMatchObject({ total: 1, data: [{ id }] })
+  })
+
+  it("serves one supplier from the cache until it changes", async () => {
+    const open = () => app.inject({ url: `/api/v1/suppliers/${id}`, headers: { cookie: viewer.cookie } })
+    await open()
+    expect((await open()).headers["x-cache"]).toBe("HIT")
+
+    const changed = waitForChange("Supplier")
+    await app.inject({ method: "PATCH", url: `/api/v1/suppliers/${id}`, headers: { cookie: user.cookie }, payload: { city: "Galle" } })
+    await changed
+    const after = await open()
+    expect(after.headers["x-cache"]).toBe("MISS")
+    expect(after.json().city).toBe("Galle")
+  })
+
   it("deletes softly and restores", async () => {
     const changed = waitForChange("Supplier")
     expect((await app.inject({ method: "DELETE", url: `/api/v1/suppliers/${id}`, headers: { cookie: user.cookie } })).statusCode).toBe(204)
@@ -78,7 +96,9 @@ describe("suppliers", () => {
   })
 
   it("404s for an unknown id and 400s for a malformed one", async () => {
-    expect((await app.inject({ url: "/api/v1/suppliers/SUP999999999", headers: { cookie: user.cookie } })).statusCode).toBe(404)
+    const unknown = await app.inject({ url: "/api/v1/suppliers/SUP999999999", headers: { cookie: user.cookie } })
+    expect(unknown.statusCode).toBe(404)
+    expect(unknown.json().error.message).toMatch(/^Supplier /)
     expect((await app.inject({ url: "/api/v1/suppliers/123", headers: { cookie: user.cookie } })).statusCode).toBe(400)
   })
 })

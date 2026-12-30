@@ -2,15 +2,14 @@ import type { InternalRequisitionStatus, Prisma } from "#generated/prisma/client
 import { db } from "#core/db.js"
 import { BadRequestError, NotFoundError } from "#http/errors.js"
 import { paginate, searchWords } from "#http/pagination.js"
+import { documentMadeWith } from "#http/requestKey.js"
 import { assertQuantityFits } from "#money/quantities.js"
 import type { Actor } from "#security/auth.plugin.js"
 import { approveOnSave, listApprovals, recordApproval, savedStatus } from "#modules/admin/approvals/approvals.service.js"
-import {
-  createDraftGoodsReceivedNote,
-  getGoodsReceivedNote,
-} from "#modules/procurement/goods-received-notes/goods-received-notes.service.js"
-import { nextDocumentNumber } from "#modules/system/numbers/numbers.service.js"
+import { getGoodsReceivedNote } from "#modules/procurement/goods-received-notes/goods-received-notes.service.js"
+import { createDraftGoodsReceivedNote } from "#modules/procurement/goods-received-notes/goods-received-notes.service.order.js"
 import { CANCELLED_PURCHASE_ORDER_STATUSES } from "#modules/procurement/purchase-orders/purchase-orders.service.js"
+import { nextDocumentNumber } from "#modules/system/numbers/numbers.service.js"
 import {
   InternalRequisitionCancelledError,
   InternalRequisitionNotCancellableError,
@@ -24,7 +23,6 @@ import type {
   ListInternalRequisitionsQuery,
   UpdateInternalRequisitionBody,
 } from "./internal-requisitions.schema.js"
-import { documentMadeWith } from "#http/requestKey.js"
 
 // A request to buy products from one supplier, the first step of IR → purchase order → GRN. It doesn't move stock.
 // docs/decisions/document-lifecycles.md. Saving starts it as pending, or as approved (an automatic Approval row) when
@@ -72,11 +70,11 @@ const detailInclude = {
   canceller: person,
 } satisfies Prisma.InternalRequisitionInclude
 
-const cancelledStatuses: InternalRequisitionStatus[] = ["cancelled", "cancelledAfterApproved", "cancelledAfterFinalized"]
+const CANCELLED_STATUSES: InternalRequisitionStatus[] = ["cancelled", "cancelledAfterApproved", "cancelledAfterFinalized"]
 
 // IRs still under way: waiting for approval or for their next document, or with goods still to arrive (no GRN yet, or
 // one still open). `since` keeps them in a list however old they are. A rejected one brings no goods, so it isn't.
-const openInternalRequisition: Prisma.InternalRequisitionWhereInput = {
+const openInternalRequisitionWhere: Prisma.InternalRequisitionWhereInput = {
   OR: [
     { status: { in: ["pending", "approved"] } },
     {
@@ -84,6 +82,73 @@ const openInternalRequisition: Prisma.InternalRequisitionWhereInput = {
       goodsReceivedNotes: { none: { status: { in: ["completed", "completedIncomplete", "cancelled"] }, isDeleted: false } },
     },
   ],
+}
+
+/**
+ * Locks the IR row (making or cancelling its PO, and every write of its GRN, locks it first too) and returns it with its
+ * PO and GRN. 404 when it doesn't exist or is deleted.
+ */
+async function lockRequisition(tx: Prisma.TransactionClient, id: number) {
+  await tx.$executeRaw`SELECT 1 FROM "InternalRequisition" WHERE id = ${id} FOR UPDATE`
+  const requisition = await tx.internalRequisition.findUnique({
+    where: { id },
+    select: {
+      internalRequisitionNumber: true,
+      status: true,
+      isInternational: true,
+      isDeleted: true,
+      purchaseOrder: { select: { purchaseOrderNumber: true, status: true } },
+      goodsReceivedNotes: { where: { isDeleted: false }, select: { grnNumber: true, status: true } },
+    },
+  })
+  if (!requisition || requisition.isDeleted) throw new NotFoundError("Internal requisition", String(id))
+  return requisition
+}
+
+/** Approves or rejects a pending IR and records the decision in the same transaction. */
+async function decide(id: number, decision: "approved" | "rejected", reason: string | undefined, actor: Actor) {
+  await db.$transaction(async (tx) => {
+    // Only while pending; the condition is in the update, so two approvers can't both decide.
+    const { count } = await tx.internalRequisition.updateMany({
+      where: { id, status: "pending", isDeleted: false },
+      data: { status: decision, modifiedBy: actor.id, modifiedAt: new Date() },
+    })
+    if (count === 0) {
+      const requisition = await tx.internalRequisition.findUnique({ where: { id }, select: { status: true, isDeleted: true } })
+      if (!requisition || requisition.isDeleted) throw new NotFoundError("Internal requisition", String(id))
+      throw new InternalRequisitionNotPendingError(id, requisition.status)
+    }
+    await recordApproval(tx, { screen: SCREEN, documentId: id, decision, ...(reason !== undefined && { reason }) }, actor)
+  })
+  return getInternalRequisition(id)
+}
+
+function cancelledStatusOf(status: InternalRequisitionStatus): InternalRequisitionStatus {
+  if (status === "approved") return "cancelledAfterApproved"
+  if (status === "poCreated" || status === "grnCreated") return "cancelledAfterFinalized"
+  return "cancelled"
+}
+
+/** Each line numbered, with the product's available stock copied as it is now (the line's stockInHand). */
+async function buildLines(items: InternalRequisitionItemInput[], reader: Prisma.TransactionClient | typeof db = db) {
+  const products = await reader.product.findMany({
+    where: { id: { in: items.map((item) => item.productId) } },
+    select: { id: true, sku: true, stockAvailable: true, soldInFractions: true, isDeleted: true },
+  })
+  const productsById = new Map(products.map((product) => [product.id, product]))
+
+  return items.map((item, index) => {
+    const lineNo = index + 1
+    const product = productsById.get(item.productId)
+    if (!product || product.isDeleted) throw new BadRequestError(`Line ${lineNo}: product ${item.productId} doesn't exist or is deleted`)
+    assertQuantityFits(product, item.quantity)
+    return {
+      lineNo,
+      productId: product.id,
+      quantity: item.quantity,
+      stockInHand: product.stockAvailable,
+    }
+  })
 }
 
 export function listInternalRequisitions({ q, since, status, supplierId, ...page }: ListInternalRequisitionsQuery) {
@@ -100,7 +165,7 @@ export function listInternalRequisitions({ q, since, status, supplierId, ...page
           ],
         }
       }),
-      since ? { OR: [{ createdAt: { gte: since } }, openInternalRequisition] } : {},
+      since ? { OR: [{ createdAt: { gte: since } }, openInternalRequisitionWhere] } : {},
     ],
     ...(status && { status }),
     ...(supplierId && { supplierId }),
@@ -127,17 +192,16 @@ export async function getInternalRequisition(id: number) {
   return { ...requisition, approvals, approvedAutomatically: approvals.some((approval) => approval.isAutomatic) }
 }
 
-export async function createInternalRequisition({ items, ...data }: CreateInternalRequisitionBody, actor: Actor, requestKey?: string) {
-  await assertActiveSupplier(data.supplierId)
-  const lines = await buildLines(items)
-
+export async function createInternalRequisition({ items, ...fields }: CreateInternalRequisitionBody, actor: Actor, requestKey?: string) {
   const { id } = await db.$transaction(async (tx) => {
-    const made = await documentMadeWith(tx, "InternalRequisition", requestKey)
-    if (made) return { id: made }
+    const existingId = await documentMadeWith(tx, "InternalRequisition", requestKey)
+    if (existingId) return { id: existingId }
+    await assertActiveSupplier(fields.supplierId, tx)
+    const lines = await buildLines(items, tx)
     const status = await savedStatus(SCREEN, tx)
     const requisition = await tx.internalRequisition.create({
       data: {
-        ...data,
+        ...fields,
         internalRequisitionNumber: await nextDocumentNumber(tx, "IR", actor.branchId),
         requestKey,
         status,
@@ -158,16 +222,14 @@ export async function createInternalRequisition({ items, ...data }: CreateIntern
  * Pending and rejected only. Sending `items` replaces every line, with the products' current stock figures. Every save
  * sets the status again as on create, so editing a rejected IR submits it again.
  */
-export async function updateInternalRequisition(id: number, { items, ...data }: UpdateInternalRequisitionBody, actor: Actor) {
-  if (data.supplierId) await assertActiveSupplier(data.supplierId)
+export async function updateInternalRequisition(id: number, { items, ...fields }: UpdateInternalRequisitionBody, actor: Actor) {
+  if (fields.supplierId) await assertActiveSupplier(fields.supplierId)
   const lines = items && (await buildLines(items))
 
   await db.$transaction(async (tx) => {
-    // Locks the row, so an edit can't cross an approval, a cancel or another edit.
-    await tx.$executeRaw`SELECT 1 FROM "InternalRequisition" WHERE id = ${id} FOR UPDATE`
-    const before = await tx.internalRequisition.findUnique({ where: { id }, select: { status: true, isDeleted: true } })
-    if (!before || before.isDeleted) throw new NotFoundError("Internal requisition", String(id))
-    if (before.status !== "pending" && before.status !== "rejected") throw new InternalRequisitionNotEditableError(id, before.status)
+    // Locked, so an edit can't cross an approval, a cancel or another edit.
+    const { status: currentStatus } = await lockRequisition(tx, id)
+    if (currentStatus !== "pending" && currentStatus !== "rejected") throw new InternalRequisitionNotEditableError(id, currentStatus)
 
     const modified = { modifiedBy: actor.id, modifiedAt: new Date() }
     if (lines) {
@@ -175,7 +237,7 @@ export async function updateInternalRequisition(id: number, { items, ...data }: 
       await tx.internalRequisitionItem.createMany({ data: lines.map((line) => ({ ...line, internalRequisitionId: id, createdBy: actor.id })) })
     }
     const status = await savedStatus(SCREEN, tx)
-    await tx.internalRequisition.update({ where: { id }, data: { ...data, status, ...modified } })
+    await tx.internalRequisition.update({ where: { id }, data: { ...fields, status, ...modified } })
     if (status === "approved") await approveOnSave(tx, SCREEN, id, actor)
   })
   return getInternalRequisition(id)
@@ -195,16 +257,16 @@ export function rejectInternalRequisition(id: number, reason: string, actor: Act
  */
 export async function createGoodsReceivedNoteFromRequisition(id: number, actor: Actor, requestKey?: string) {
   const goodsReceivedNoteId = await db.$transaction(async (tx) => {
-    const made = await documentMadeWith(tx, "GoodsReceivedNote", requestKey)
-    if (made) return made
+    const existingId = await documentMadeWith(tx, "GoodsReceivedNote", requestKey)
+    if (existingId) return existingId
     const requisition = await lockRequisition(tx, id)
     if (!requisition.isInternational) {
       throw new InternalRequisitionSourceError(`${requisition.internalRequisitionNumber} is local: its GRN is created from its purchase order`)
     }
 
-    const created = await createDraftGoodsReceivedNote(tx, id, actor, requestKey)
+    const draftId = await createDraftGoodsReceivedNote(tx, id, actor, requestKey)
     await tx.internalRequisition.update({ where: { id }, data: { status: "grnCreated", modifiedBy: actor.id, modifiedAt: new Date() } })
-    return created
+    return draftId
   })
   return getGoodsReceivedNote(goodsReceivedNoteId)
 }
@@ -217,12 +279,12 @@ export async function cancelInternalRequisition(id: number, reason: string, acto
   await db.$transaction(async (tx) => {
     const requisition = await lockRequisition(tx, id)
     const { purchaseOrder } = requisition
-    const note = requisition.goodsReceivedNotes[0]
-    if (cancelledStatuses.includes(requisition.status)) throw new InternalRequisitionCancelledError(id)
+    const goodsReceivedNote = requisition.goodsReceivedNotes[0]
+    if (CANCELLED_STATUSES.includes(requisition.status)) throw new InternalRequisitionCancelledError(id)
     if (purchaseOrder && !CANCELLED_PURCHASE_ORDER_STATUSES.includes(purchaseOrder.status)) {
       throw new InternalRequisitionNotCancellableError(purchaseOrder.purchaseOrderNumber)
     }
-    if (note && note.status !== "cancelled") throw new InternalRequisitionNotCancellableError(note.grnNumber)
+    if (goodsReceivedNote && goodsReceivedNote.status !== "cancelled") throw new InternalRequisitionNotCancellableError(goodsReceivedNote.grnNumber)
 
     const now = new Date()
     await tx.internalRequisition.update({
@@ -240,74 +302,7 @@ export async function cancelInternalRequisition(id: number, reason: string, acto
   return getInternalRequisition(id)
 }
 
-/** Approves or rejects a pending IR and records the decision in the same transaction. */
-async function decide(id: number, decision: "approved" | "rejected", reason: string | undefined, actor: Actor) {
-  await db.$transaction(async (tx) => {
-    // Only while pending; the condition is in the update, so two approvers can't both decide.
-    const { count } = await tx.internalRequisition.updateMany({
-      where: { id, status: "pending", isDeleted: false },
-      data: { status: decision, modifiedBy: actor.id, modifiedAt: new Date() },
-    })
-    if (count === 0) {
-      const requisition = await tx.internalRequisition.findUnique({ where: { id }, select: { status: true, isDeleted: true } })
-      if (!requisition || requisition.isDeleted) throw new NotFoundError("Internal requisition", String(id))
-      throw new InternalRequisitionNotPendingError(id, requisition.status)
-    }
-    await recordApproval(tx, { screen: SCREEN, documentId: id, decision, ...(reason !== undefined && { reason }) }, actor)
-  })
-  return getInternalRequisition(id)
-}
-
-/**
- * Locks the IR row (every write about an IR, its PO and its GRN locks it first) and returns it with its PO and GRN.
- * 404 when it doesn't exist or is deleted.
- */
-async function lockRequisition(tx: Prisma.TransactionClient, id: number) {
-  await tx.$executeRaw`SELECT 1 FROM "InternalRequisition" WHERE id = ${id} FOR UPDATE`
-  const requisition = await tx.internalRequisition.findUnique({
-    where: { id },
-    select: {
-      internalRequisitionNumber: true,
-      status: true,
-      isInternational: true,
-      isDeleted: true,
-      purchaseOrder: { select: { purchaseOrderNumber: true, status: true } },
-      goodsReceivedNotes: { where: { isDeleted: false }, select: { grnNumber: true, status: true } },
-    },
-  })
-  if (!requisition || requisition.isDeleted) throw new NotFoundError("Internal requisition", String(id))
-  return requisition
-}
-
-function cancelledStatusOf(status: InternalRequisitionStatus): InternalRequisitionStatus {
-  if (status === "approved") return "cancelledAfterApproved"
-  if (status === "poCreated" || status === "grnCreated") return "cancelledAfterFinalized"
-  return "cancelled"
-}
-
-/** Each line numbered, with the product's available stock copied as it is now (the line's stockInHand). */
-async function buildLines(items: InternalRequisitionItemInput[]) {
-  const products = await db.product.findMany({
-    where: { id: { in: items.map((item) => item.productId) } },
-    select: { id: true, sku: true, stockAvailable: true, soldInFractions: true, isDeleted: true },
-  })
-  const byId = new Map(products.map((product) => [product.id, product]))
-
-  return items.map((item, index) => {
-    const lineNo = index + 1
-    const product = byId.get(item.productId)
-    if (!product || product.isDeleted) throw new BadRequestError(`Line ${lineNo}: product ${item.productId} doesn't exist or is deleted`)
-    assertQuantityFits(product, item.quantity)
-    return {
-      lineNo,
-      productId: product.id,
-      quantity: item.quantity,
-      stockInHand: product.stockAvailable,
-    }
-  })
-}
-
-async function assertActiveSupplier(id: string) {
-  const supplier = await db.supplier.findUnique({ where: { id }, select: { isDeleted: true } })
+async function assertActiveSupplier(id: string, reader: Prisma.TransactionClient | typeof db = db) {
+  const supplier = await reader.supplier.findUnique({ where: { id }, select: { isDeleted: true } })
   if (!supplier || supplier.isDeleted) throw new BadRequestError(`Supplier ${id} doesn't exist or is deleted`)
 }

@@ -1,8 +1,8 @@
 import type { Prisma } from "#generated/prisma/client.js"
 import { db } from "#core/db.js"
 import { paginate } from "#http/pagination.js"
+import { toProductSyncRow } from "./product-sync.row.js"
 import type { ListChangesQuery } from "./product-sync.schema.js"
-import { typed } from "./product-sync.row.js"
 
 // What the Product sync screen reads.
 
@@ -11,7 +11,7 @@ export function listChanges({ status, sku, ...page }: ListChangesQuery) {
   const where: Prisma.ProductSyncWhereInput = { ...(status && { status }), ...(sku && { sku: { contains: sku, mode: "insensitive" } }) }
   return paginate(
     page,
-    async (args) => (await db.productSync.findMany({ where, orderBy: { id: status === "pending" ? "asc" : "desc" }, ...args })).map(typed),
+    async (args) => (await db.productSync.findMany({ where, orderBy: { id: status === "pending" ? "asc" : "desc" }, ...args })).map(toProductSyncRow),
     () => db.productSync.count({ where }),
   )
 }

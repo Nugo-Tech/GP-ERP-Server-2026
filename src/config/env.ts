@@ -9,6 +9,12 @@ const schema = z.object({
   HOST: z.string().default("0.0.0.0"),
   PORT: z.coerce.number().int().positive().default(3000),
   LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]).default("info"),
+  // The reverse proxies in front of the server, comma-separated ("loopback", an IP or a CIDR range). Only their
+  // X-Forwarded-For is believed, for the client's IP that logs and the login limit use. Empty: no proxy.
+  TRUST_PROXY: z.string().optional(),
+  // A header the host sets to the client's IP, for the login limit, where TRUST_PROXY can't be used: do-connecting-ip on
+  // DigitalOcean App Platform. Set it only when the host overwrites what a client sends in it.
+  CLIENT_IP_HEADER: z.string().toLowerCase().optional(),
   DATABASE_URL: z.url(),
   // Comma-separated origins allowed to call the API with the session cookie
   CORS_ORIGIN: z.string().default("http://localhost:5173"),

@@ -155,6 +155,14 @@ describe("delivery notes", () => {
   })
 })
 
+describe("many refused at once", () => {
+  // The reason is read inside the transaction: on a second connection it would wait for one the others hold.
+  it("tells every one why, with more requests than the database has connections", async () => {
+    const refused = await Promise.all(Array.from({ length: 30 }, () => post(user, "verifier", user.id)))
+    expect(refused.map((res) => res.json().error.code)).toEqual(refused.map(() => "DELIVERY_NOTE_NOT_DRAFT"))
+  })
+})
+
 describe("dispatch and delivered", () => {
   const today = new Date().toISOString().slice(0, 10)
   const dispatch = (who: TestUser, payload: object, id = noteId) =>

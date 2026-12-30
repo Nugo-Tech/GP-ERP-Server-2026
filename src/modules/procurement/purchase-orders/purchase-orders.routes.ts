@@ -32,7 +32,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
     "/",
     {
       schema: { querystring: listPurchaseOrdersQuery, response: { 200: purchaseOrderPage } },
-      config: { permission: "PURCHASE_ORDERS.VIEW", cache: ["PurchaseOrder", "InternalRequisition", "Supplier", "User"] },
+      config: { permission: "PURCHASE_ORDERS.VIEW", cache: ["PurchaseOrder", "InternalRequisition", "GoodsReceivedNote", "Supplier", "User"] },
     },
     (req) => listPurchaseOrders(req.query),
   )

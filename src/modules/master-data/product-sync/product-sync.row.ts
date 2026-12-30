@@ -8,4 +8,5 @@ export type SyncValues = CmsProduct & { cmsUpdatedAt: string }
 
 /** A ProductSync row with its JSON columns typed. */
 export type ProductSyncRow = Omit<ProductSync, "changes" | "values" | "warnings"> & { changes: FieldChange[]; values: SyncValues; warnings: Warning[] }
-export const typed = (row: ProductSync) => row as unknown as ProductSyncRow
+
+export const toProductSyncRow = (row: ProductSync) => row as unknown as ProductSyncRow

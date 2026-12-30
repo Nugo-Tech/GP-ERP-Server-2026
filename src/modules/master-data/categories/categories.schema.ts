@@ -4,19 +4,6 @@ const categoryId = z.string().regex(/^CAT\d{4,}$/, "Must be a category id like C
 
 export const categoryIdParams = z.object({ id: categoryId })
 
-export const category = z.object({
-  id: z.string(),
-  name: z.string(),
-  description: z.string(),
-  createdBy: z.string().nullable(),
-  createdAt: z.date(),
-  modifiedBy: z.string().nullable(),
-  modifiedAt: z.date().nullable(),
-  isDeleted: z.boolean(),
-})
-
-export const categoryList = z.array(category)
-
 export const listCategoriesQuery = z.object({
   includeDeleted: z.stringbool().default(false).describe("Include deleted categories"),
 })
@@ -32,6 +19,19 @@ export const createCategoryBody = categoryFields.extend({ description: categoryF
 export const updateCategoryBody = categoryFields
   .extend({ isDeleted: z.boolean().describe("true = deleted: hidden from lists by default") })
   .partial()
+
+export const category = z.object({
+  id: z.string(),
+  name: z.string(),
+  description: z.string(),
+  createdBy: z.string().nullable(),
+  createdAt: z.date(),
+  modifiedBy: z.string().nullable(),
+  modifiedAt: z.date().nullable(),
+  isDeleted: z.boolean(),
+})
+
+export const categoryList = z.array(category)
 
 export type ListCategoriesQuery = z.infer<typeof listCategoriesQuery>
 export type CreateCategoryBody = z.infer<typeof createCategoryBody>

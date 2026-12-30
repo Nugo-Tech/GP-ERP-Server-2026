@@ -5,6 +5,8 @@ import { quotationStatus } from "#modules/sales/quotations/quotations.schema.js"
 export const MAX_DAYS = 366
 export const MAX_ROWS = 20_000
 
+const amountFilter = z.string().regex(/^\d{1,12}(\.\d{1,2})?$/, "Enter an amount like 10000 or 10000.50")
+
 export const quotationReportQuery = z.object({
   from: z.iso.date().describe("The first quotation date (2026-12-01)"),
   to: z.iso.date().describe("The last quotation date, included (2026-12-31); at most a year after from"),
@@ -18,16 +20,8 @@ export const quotationReportQuery = z.object({
   status: quotationStatus.optional().describe("Only quotations in this status; every status when left out"),
   customer: z.string().min(1).optional().describe("Only this customer's quotations (its id)"),
   salesManager: z.string().min(1).optional().describe("Only the quotations of this sales person (a user id)"),
-  minAmount: z
-    .string()
-    .regex(/^\d{1,12}(\.\d{1,2})?$/, "Enter an amount like 10000 or 10000.50")
-    .optional()
-    .describe("Only where the quotation's total is at least this (stored amount, compared by the database)"),
-  maxAmount: z
-    .string()
-    .regex(/^\d{1,12}(\.\d{1,2})?$/, "Enter an amount like 10000 or 10000.50")
-    .optional()
-    .describe("Only where the quotation's total is at most this"),
+  minAmount: amountFilter.optional().describe("Only where the quotation's total is at least this (stored amount, compared by the database)"),
+  maxAmount: amountFilter.optional().describe("Only where the quotation's total is at most this"),
 })
 
 const quotationReportRow = z.object({

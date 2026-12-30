@@ -20,8 +20,6 @@ const dateTime = z
   })
   .meta({ type: "string", format: "date-time", example: "2026-12-06T09:30:00+05:30" })
 
-export const repairReceivedNoteIdParams = z.object({ id: intId })
-
 export const repairReceivedNoteStatus = z
   .enum(["received", "repairConfirmed", "repairCreated", "repairCompleted", "issued", "cancelled"])
   .describe(
@@ -30,141 +28,7 @@ export const repairReceivedNoteStatus = z
       "that is cancelled); cancelled, with a reason, from any but issued, and reopened back",
   )
 
-/** One step of a repair job's history (oldest first). */
-export const repairJobEvent = z.object({
-  id: z.number().int(),
-  action: z
-    .enum([
-      "received",
-      "confirmed",
-      "repairCreated",
-      "repairCompleted",
-      "repairReopened",
-      "cancelled",
-      "reopened",
-      "invoiceCreated",
-      "issued",
-      "invoiceCancelled",
-      "paymentConfirmed",
-      "creditConfirmed",
-      "confirmationUndone",
-      "quotationCreated",
-      "quotationPaymentConfirmed",
-      "quotationCreditConfirmed",
-      "quotationConfirmationUndone",
-      "quotationCancelled",
-    ])
-    .describe(
-      "repairReopened: a completed repair back in progress; reopened: a cancelled job back where it was; " +
-        "invoiceCreated / paymentConfirmed / creditConfirmed / confirmationUndone / issued / invoiceCancelled: its " +
-        "repair invoice made, confirmed, back to draft, finalized, cancelled; quotation…: its repair quotation made, " +
-        "confirmed, back to active, cancelled",
-    ),
-  repairId: z.number().int().nullable().describe("Set when it was about the repair"),
-  fromStatus: repairReceivedNoteStatus.nullable().describe("The job's status before; null when the note was saved"),
-  toStatus: repairReceivedNoteStatus,
-  reason: z.string().nullable().describe("Why: set on repairReopened, cancelled, reopened, invoiceCancelled and quotationCancelled"),
-  creator: z.object({ id: z.string(), name: z.string() }).nullable(),
-  createdAt: z.date(),
-})
-
-const person = z.object({ id: z.string(), name: z.string() })
-
-/** A unit the system knows: what it is, the invoice it was sold on, and its warranty. */
-export const serialUnit = z.object({
-  id: z.number().int(),
-  serialNumber: z.string(),
-  status: serialItemStatus,
-  product: z.object({ id: z.string(), sku: z.string(), title: z.string() }),
-  invoice: z
-    .object({
-      id: z.number().int(),
-      invoiceNumber: z.string().nullable(),
-      customer: z.object({ id: z.string(), code: z.string(), name: z.string() }),
-    })
-    .nullable()
-    .describe("The invoice it was sold on; null when it hasn't been sold"),
-  warrantyEndsAt: dateOnly.nullable().describe("Its invoice line's warranty end; null when not sold or without warranty"),
-})
-
-export const repairReceivedNoteItem = z.object({
-  id: z.number().int(),
-  lineNo: z.number().int(),
-  productId: z.string().nullable().describe("The GP model, when it is one"),
-  product: z.object({ sku: z.string(), title: z.string() }).nullable(),
-  model: z.string(),
-  category: z.string().nullable(),
-  serialNumber: z.string().nullable(),
-  serialItemId: z.number().int().nullable().describe("Set when the serial is a unit the system knows"),
-  serialItem: serialUnit.nullable(),
-  accessoriesReceived: z.string().nullable(),
-})
-
-// A list row: the note with its items' model and serial.
-export const repairReceivedNoteSummary = z.object({
-  id: z.number().int(),
-  repairReceivedNoteNumber: z.string().describe("RN26DEC01000001"),
-  isNonGp: z.boolean().describe("Bought elsewhere: the customer is typed, not picked"),
-  customerId: z.string().nullable(),
-  customer: z.object({ id: z.string(), code: z.string(), name: z.string() }).nullable(),
-  customerName: z.string().nullable().describe("Non-GP: typed"),
-  customerPhone: z.string().nullable(),
-  customerAddress: z.string().nullable(),
-  customerEmail: z.string().nullable(),
-  requesterName: z.string().nullable().describe("GP item brought in by someone who isn't the customer: their name"),
-  requesterPhone: z.string().nullable(),
-  requesterAddress: z.string().nullable(),
-  requesterNote: z.string().nullable(),
-  receivedAt: z.date(),
-  oldInvoiceId: z.number().int().nullable().describe("The invoice the item was sold on"),
-  oldInvoiceNumber: z.string().nullable().describe("Its number; old-system text without a link on imported notes"),
-  receivedById: z.string(),
-  receivedBy: person.describe("The technician who took it in"),
-  initialObservations: z.string().nullable(),
-  status: repairReceivedNoteStatus,
-  items: z.array(z.object({ model: z.string(), serialNumber: z.string().nullable() })),
-  confirmedBy: z.string().nullable(),
-  confirmedAt: z.date().nullable(),
-  cancelReason: z.string().nullable(),
-  cancelledBy: z.string().nullable(),
-  cancelledAt: z.date().nullable(),
-  branchId: z.number().int().describe("The branch of the user who made it; GET /branches has its name"),
-  createdBy: z.string().nullable(),
-  creator: person.nullable(),
-  createdAt: z.date(),
-  modifiedBy: z.string().nullable(),
-  modifiedAt: z.date().nullable(),
-  isDeleted: z.boolean(),
-})
-
-export const repairReceivedNote = repairReceivedNoteSummary.extend({
-  customer: z
-    .object({
-      id: z.string(),
-      code: z.string(),
-      name: z.string(),
-      phones: z.array(z.string()),
-      email: z.string().nullable(),
-      houseNumber: z.string().nullable(),
-      street: z.string().nullable(),
-      city: z.string().nullable(),
-      district: z.string().nullable(),
-    })
-    .nullable()
-    .describe("GP item: the customer, with what the printed note shows"),
-  items: z.array(repairReceivedNoteItem),
-  confirmer: person.nullable(),
-  canceller: person.nullable(),
-  repair: z
-    .object({ id: z.number().int(), repairNumber: z.string(), status: z.enum(["inProgress", "completed", "issued", "cancelled"]) })
-    .nullable()
-    .describe("Its repair, once made (at most one, ever)"),
-  events: z.array(repairJobEvent).describe("The job's history, oldest first"),
-})
-
-export const repairReceivedNotePage = pageResult(repairReceivedNoteSummary)
-
-export const repairReceivedNoteSummaryList = z.array(repairReceivedNoteSummary)
+export const repairReceivedNoteIdParams = z.object({ id: intId })
 
 export const repairReceivedNoteIdsQuery = z.object({
   ids: z
@@ -265,6 +129,142 @@ export const updateRepairReceivedNoteBody = repairReceivedNoteFields.partial()
 export const cancelRepairReceivedNoteBody = z.object({ reason: text(500).describe("Why it is cancelled") })
 
 export const reopenRepairReceivedNoteBody = z.object({ reason: text(500).describe("Why it is reopened") })
+
+const person = z.object({ id: z.string(), name: z.string() })
+
+/** One step of a repair job's history (oldest first). */
+export const repairJobEvent = z.object({
+  id: z.number().int(),
+  action: z
+    .enum([
+      "received",
+      "confirmed",
+      "repairCreated",
+      "repairCompleted",
+      "repairReopened",
+      "cancelled",
+      "reopened",
+      "invoiceCreated",
+      "issued",
+      "invoiceCancelled",
+      "paymentConfirmed",
+      "creditConfirmed",
+      "confirmationUndone",
+      "quotationCreated",
+      "quotationPaymentConfirmed",
+      "quotationCreditConfirmed",
+      "quotationConfirmationUndone",
+      "quotationCancelled",
+    ])
+    .describe(
+      "repairReopened: a completed repair back in progress; reopened: a cancelled job back where it was; " +
+        "invoiceCreated / paymentConfirmed / creditConfirmed / confirmationUndone / issued / invoiceCancelled: its " +
+        "repair invoice made, confirmed, back to draft, finalized, cancelled; quotation…: its repair quotation made, " +
+        "confirmed, back to active, cancelled",
+    ),
+  repairId: z.number().int().nullable().describe("Set when it was about the repair"),
+  fromStatus: repairReceivedNoteStatus.nullable().describe("The job's status before; null when the note was saved"),
+  toStatus: repairReceivedNoteStatus,
+  reason: z.string().nullable().describe("Why: set on repairReopened, cancelled, reopened, invoiceCancelled and quotationCancelled"),
+  creator: z.object({ id: z.string(), name: z.string() }).nullable(),
+  createdAt: z.date(),
+})
+
+/** A unit the system knows: what it is, the invoice it was sold on, and its warranty. */
+export const serialUnit = z.object({
+  id: z.number().int(),
+  serialNumber: z.string(),
+  status: serialItemStatus,
+  product: z.object({ id: z.string(), sku: z.string(), title: z.string() }),
+  invoice: z
+    .object({
+      id: z.number().int(),
+      invoiceNumber: z.string().nullable(),
+      customer: z.object({ id: z.string(), code: z.string(), name: z.string() }),
+    })
+    .nullable()
+    .describe("The invoice it was sold on; null when it hasn't been sold"),
+  warrantyEndsAt: dateOnly.nullable().describe("Its invoice line's warranty end; null when not sold or without warranty"),
+})
+
+export const repairReceivedNoteItem = z.object({
+  id: z.number().int(),
+  lineNo: z.number().int(),
+  productId: z.string().nullable().describe("The GP model, when it is one"),
+  product: z.object({ sku: z.string(), title: z.string() }).nullable(),
+  model: z.string(),
+  category: z.string().nullable(),
+  serialNumber: z.string().nullable(),
+  serialItemId: z.number().int().nullable().describe("Set when the serial is a unit the system knows"),
+  serialItem: serialUnit.nullable(),
+  accessoriesReceived: z.string().nullable(),
+})
+
+// A list row: the note with its items' model and serial.
+export const repairReceivedNoteSummary = z.object({
+  id: z.number().int(),
+  repairReceivedNoteNumber: z.string().describe("RN26DEC01000001"),
+  isNonGp: z.boolean().describe("Bought elsewhere: the customer is typed, not picked"),
+  customerId: z.string().nullable(),
+  customer: z.object({ id: z.string(), code: z.string(), name: z.string() }).nullable(),
+  customerName: z.string().nullable().describe("Non-GP: typed"),
+  customerPhone: z.string().nullable(),
+  customerAddress: z.string().nullable(),
+  customerEmail: z.string().nullable(),
+  requesterName: z.string().nullable().describe("GP item brought in by someone who isn't the customer: their name"),
+  requesterPhone: z.string().nullable(),
+  requesterAddress: z.string().nullable(),
+  requesterNote: z.string().nullable(),
+  receivedAt: z.date(),
+  oldInvoiceId: z.number().int().nullable().describe("The invoice the item was sold on"),
+  oldInvoiceNumber: z.string().nullable().describe("Its number; old-system text without a link on imported notes"),
+  receivedById: z.string(),
+  receivedBy: person.describe("The technician who took it in"),
+  initialObservations: z.string().nullable(),
+  status: repairReceivedNoteStatus,
+  items: z.array(z.object({ model: z.string(), serialNumber: z.string().nullable() })),
+  confirmedBy: z.string().nullable(),
+  confirmedAt: z.date().nullable(),
+  cancelReason: z.string().nullable(),
+  cancelledBy: z.string().nullable(),
+  cancelledAt: z.date().nullable(),
+  branchId: z.number().int().describe("The branch of the user who made it; GET /branches has its name"),
+  createdBy: z.string().nullable(),
+  creator: person.nullable(),
+  createdAt: z.date(),
+  modifiedBy: z.string().nullable(),
+  modifiedAt: z.date().nullable(),
+  isDeleted: z.boolean(),
+})
+
+export const repairReceivedNote = repairReceivedNoteSummary.extend({
+  customer: z
+    .object({
+      id: z.string(),
+      code: z.string(),
+      name: z.string(),
+      phones: z.array(z.string()),
+      email: z.string().nullable(),
+      houseNumber: z.string().nullable(),
+      street: z.string().nullable(),
+      city: z.string().nullable(),
+      district: z.string().nullable(),
+    })
+    .nullable()
+    .describe("GP item: the customer, with what the printed note shows"),
+  items: z.array(repairReceivedNoteItem),
+  confirmer: person.nullable(),
+  canceller: person.nullable(),
+  repair: z
+    .object({ id: z.number().int(), repairNumber: z.string(), status: z.enum(["inProgress", "completed", "issued", "cancelled"]) })
+    .nullable()
+    .describe("Its repair, once made (at most one, ever)"),
+  events: z.array(repairJobEvent).describe("The job's history, oldest first"),
+})
+
+export const repairReceivedNotePage = pageResult(repairReceivedNoteSummary)
+
+export const repairReceivedNoteSummaryList = z.array(repairReceivedNoteSummary)
 
 export type ListRepairReceivedNotesQuery = z.infer<typeof listRepairReceivedNotesQuery>
 export type RepairReceivedNoteItemInput = z.infer<typeof repairReceivedNoteItemInput>

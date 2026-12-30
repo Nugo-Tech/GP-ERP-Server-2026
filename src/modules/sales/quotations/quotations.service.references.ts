@@ -12,6 +12,25 @@ export interface ReferenceIds {
   oldSerialItemId?: number | null
 }
 
+interface ReferenceNumbers {
+  oldInvoiceNumber?: string | null
+  oldSerialNumber?: string | null
+}
+
+export interface DocumentReferences extends Required<ReferenceIds> {
+  // Who must have bought it. Left out when the customer may be someone else than the buyer (an end user claiming
+  // warranty on a dealer's sale). A repair received note's customer is the buyer (someone else who brings it in is its
+  // requester).
+  buyerId?: string
+}
+
+export interface SoldUnit {
+  serialNumber: string
+  status: string
+  invoiceId: number | null
+  invoice: { invoiceNumber: string | null; status: string; customerId: string } | null
+}
+
 /**
  * The numbers for the links that are sent: null for null, the invoice's number (a finalized one) and the unit's serial
  * otherwise (400 when they don't exist). A link that isn't sent (undefined) gives nothing, so its number stays.
@@ -19,8 +38,8 @@ export interface ReferenceIds {
 export async function referenceNumbers(
   { oldInvoiceId, oldSerialItemId }: ReferenceIds,
   reader: Prisma.TransactionClient | typeof db = db,
-): Promise<{ oldInvoiceNumber?: string | null; oldSerialNumber?: string | null }> {
-  const numbers: { oldInvoiceNumber?: string | null; oldSerialNumber?: string | null } = {}
+): Promise<ReferenceNumbers> {
+  const numbers: ReferenceNumbers = {}
   if (oldInvoiceId !== undefined) {
     if (oldInvoiceId === null) numbers.oldInvoiceNumber = null
     else {
@@ -40,13 +59,6 @@ export async function referenceNumbers(
     }
   }
   return numbers
-}
-
-export interface DocumentReferences extends Required<ReferenceIds> {
-  // Who must have bought it. Left out when the customer may be someone else than the buyer (an end user claiming
-  // warranty on a dealer's sale). A repair received note's customer is the buyer (someone else who brings it in is its
-  // requester).
-  buyerId?: string
 }
 
 /**
@@ -80,13 +92,6 @@ export async function assertReferencesFit(
     const problem = unitSaleProblem(unit, { buyerId, invoiceId: oldInvoiceId })
     if (problem) throw new BadRequestError(problem)
   }
-}
-
-export interface SoldUnit {
-  serialNumber: string
-  status: string
-  invoiceId: number | null
-  invoice: { invoiceNumber: string | null; status: string; customerId: string } | null
 }
 
 /**

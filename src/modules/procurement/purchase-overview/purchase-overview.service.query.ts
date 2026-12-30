@@ -33,21 +33,6 @@ const FROM = Prisma.sql`
   LEFT JOIN "PurchaseOrder" AS po ON po."internalRequisitionId" = ir."id" AND NOT po."isDeleted"
   LEFT JOIN "GoodsReceivedNote" AS grn ON grn."internalRequisitionId" = ir."id" AND NOT grn."isDeleted"`
 
-/** The ids of one page of orders (requisition ids), in display order. */
-export async function findProcurementOrderIds(filter: ProcurementOrderFilter, page: { skip: number; take: number }) {
-  const rows = await db.$queryRaw<{ id: number }[]>`
-    SELECT ir."id" ${FROM}
-    ${where(filter)}
-    ORDER BY ${ORDER_BY[filter.sort]}
-    LIMIT ${page.take} OFFSET ${page.skip}`
-  return rows.map((row) => row.id)
-}
-
-export async function countProcurementOrders(filter: ProcurementOrderFilter) {
-  const [row] = await db.$queryRaw<{ total: number }[]>`SELECT COUNT(*)::int AS total ${FROM} ${where(filter)}`
-  return row?.total ?? 0
-}
-
 function where({ search, show, branchId, timezone }: ProcurementOrderFilter) {
   const conditions = [Prisma.sql`NOT ir."isDeleted"`]
   if (branchId !== undefined) conditions.push(Prisma.sql`ir."branchId" = ${branchId}`)
@@ -93,4 +78,19 @@ function matchingOrderIds({ text, days, amount }: OrderSearch, timezone: string)
     selects.push(Prisma.sql`SELECT "internalRequisitionId" FROM "PurchaseOrder" WHERE "grandTotal" = ${amount}`)
   }
   return Prisma.join(selects, " UNION ")
+}
+
+/** The ids of one page of orders (requisition ids), in display order. */
+export async function findProcurementOrderIds(filter: ProcurementOrderFilter, page: { skip: number; take: number }) {
+  const rows = await db.$queryRaw<{ id: number }[]>`
+    SELECT ir."id" ${FROM}
+    ${where(filter)}
+    ORDER BY ${ORDER_BY[filter.sort]}
+    LIMIT ${page.take} OFFSET ${page.skip}`
+  return rows.map((row) => row.id)
+}
+
+export async function countProcurementOrders(filter: ProcurementOrderFilter) {
+  const [row] = await db.$queryRaw<{ total: number }[]>`SELECT COUNT(*)::int AS total ${FROM} ${where(filter)}`
+  return row?.total ?? 0
 }

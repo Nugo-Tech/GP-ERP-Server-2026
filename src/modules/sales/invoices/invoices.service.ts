@@ -1,55 +1,58 @@
 import { Prisma } from "#generated/prisma/client.js"
 import { db } from "#core/db.js"
-import { BadRequestError, ForbiddenError, NotFoundError } from "#http/errors.js"
+import { BadRequestError, NotFoundError } from "#http/errors.js"
 import { paginate, searchWords } from "#http/pagination.js"
+import { documentMadeWith } from "#http/requestKey.js"
+import { checkExpectedTotal } from "#money/cents.js"
 import type { Actor } from "#security/auth.plugin.js"
-import type { PermissionKey } from "#security/permissions.js"
+import { listApprovals } from "#modules/admin/approvals/approvals.service.js"
 import { dropdownUsers, isDropdownUser } from "#modules/admin/dropdowns/dropdowns.service.js"
-import { isApprovalRequired, listApprovals, recordApproval } from "#modules/admin/approvals/approvals.service.js"
+import { getSettings, today } from "#modules/admin/settings/settings.service.js"
 import { liveCreditNoteStatuses } from "#modules/sales/credit-notes/credit-notes.rules.js"
 import { RepairQuotationError, WarrantyQuotationError } from "#modules/sales/quotations/quotations.errors.js"
 import { nextDocumentNumber } from "#modules/system/numbers/numbers.service.js"
-import { checkExpectedTotal } from "#money/cents.js"
-import { getSettings, today } from "#modules/admin/settings/settings.service.js"
 import {
   DeliveryNoteExistsError,
-  DeliveryNoteNotCancelledError,
   InvoiceCancelRequestedError,
-  InvoiceCancelledError,
   InvoiceExistsError,
   InvoiceImportedError,
-  InvoiceNotDraftError,
   InvoiceNotFinalizedError,
   ItemPreparerRequiredError,
-  NoCancelRequestError,
-  NotCancelRequesterError,
   QuotationNotConfirmedError,
-  RepairInvoiceError,
-  WarrantyInvoiceError,
 } from "./invoices.errors.js"
-import { buildLines, quotationVat, settingsVat, trackingTypesOnDraft } from "./invoices.service.lines.js"
-import { addMonths, assertPayment, cancelledInvoiceStatuses, cancelledStatusOf, editableStatuses, sameGoods, shownPicks } from "./invoices.rules.js"
-import { assertSerialsScanned, backToDraft, releasePicksBeyondLines } from "./invoices.service.serials.js"
-import { assertStock, cancelSaleStock, finalizeStock } from "./invoices.service.stock.js"
+import {
+  addMonths,
+  assertEditableInvoice,
+  assertPayment,
+  assertSalesInvoice,
+  CANCEL_SCREEN,
+  cancelledInvoiceStatuses,
+  editableStatuses,
+  liveDeliveryNotes,
+  sameGoods,
+  shownPicks,
+} from "./invoices.rules.js"
 import type { CreateDirectInvoiceBody, CreateInvoiceBody, ListInvoicesQuery, UpdateInvoiceBody } from "./invoices.schema.js"
-import { documentMadeWith } from "#http/requestKey.js"
+import { buildLines, quotationVat, settingsVat, trackingTypesOnDraft, type NewInvoiceLine } from "./invoices.service.lines.js"
+import { assertSerialsScanned, backToDraft, releasePicksBeyondLines } from "./invoices.service.serials.js"
+import { assertStock, finalizeStock } from "./invoices.service.stock.js"
 
 // A sales invoice is made as a draft from a confirmed quotation (or, with INVOICES.CREATE_DIRECT, without one). The
 // header is the quotation's; the lines start as the quotation's and are priced like quotation lines
-// (#money/lineAmounts.ts), with the current product cost and VAT rate, so the invoice keeps its own prices next to the
+// (invoices.service.lines.ts), with the current product cost, so the invoice keeps its own prices next to the
 // quotation's. Statuses and cancels follow docs/decisions/document-lifecycles.md: a draft becomes prepared when its item
 // preparer is added (every serial-tracked unit scanned); both can be edited. Finalizing numbers it and commits its stock
 // (sold, no longer available, still on the shelf until its delivery note is issued) and makes its draft delivery note
-// (modules/sales/delivery-notes), whose issuing takes the goods out of the warehouse. Cancelling never changes the
-// quotation; a finalized invoice is cancelled only once its delivery note is (a draft one: the goods never left), which
-// gives its committed stock back. Nothing can be invoiced beyond the available stock.
+// (modules/sales/delivery-notes), whose issuing takes the goods out of the warehouse. Cancelling is in
+// invoices.service.cancel.ts. Nothing can be invoiced beyond the available stock.
 // Imported old service and warranty invoices are listed and read here too, but never changed (isImported).
 //
 // Serial-tracked lines need a scanned unit for every unit before finalizing, quantity-tracked ones may have some
-// (invoices.service.serials.ts); finalizing sells them and starts each line's warranty. A repair invoice (repairId) is an invoice too, but it moves no stock and its
-// job's statuses move with it, so it has its own list and actions (modules/after-sales/repair-invoices): these refuse it (409
-// REPAIR_INVOICE) and leave it out. So is a warranty claim's invoice (warrantyClaimId, modules/after-sales/warranty-invoices,
-// 409 WARRANTY_INVOICE): it moves stock through finalizeStock and its own cancelStock (invoices.service.stock.ts).
+// (invoices.service.serials.ts); finalizing sells them and starts each line's warranty. A repair invoice (repairId) is
+// an invoice too, but it moves no stock and its job's statuses move with it, so it has its own list and actions
+// (modules/after-sales/repair-invoices): these refuse it (409 REPAIR_INVOICE) and leave it out. So is a warranty claim's
+// invoice (warrantyClaimId, modules/after-sales/warranty-invoices, 409 WARRANTY_INVOICE): it moves stock through
+// finalizeStock and its own cancelStock (invoices.service.stock.ts).
 
 const summaryInclude = {
   quotation: { select: { id: true, quotationNumber: true } },
@@ -129,7 +132,45 @@ const detailInclude = {
   itemPreparer: person,
 } satisfies Prisma.InvoiceInclude
 
+/**
+ * Locks a confirmed quotation that has no invoice yet, so two invoices for it can't be made at once (the partial unique
+ * index also stops that), and its VAT rates can't change while the invoice's lines are worked out from them.
+ */
+async function lockQuotationToInvoice(tx: Prisma.TransactionClient, quotationId: number) {
+  await tx.$executeRaw`SELECT 1 FROM "Quotation" WHERE id = ${quotationId} FOR UPDATE`
+  const quotation = await tx.quotation.findUnique({ where: { id: quotationId } })
+  if (!quotation || quotation.isDeleted) throw new NotFoundError("Quotation", String(quotationId))
+  // A repair's or claim's quotation is invoiced with its job or claim (POST /repair-invoices, /warranty-invoices).
+  if (quotation.type === "service") throw new RepairQuotationError(quotationId)
+  if (quotation.type === "warranty") throw new WarrantyQuotationError(quotationId)
+  const existingInvoice = await tx.invoice.findFirst({ where: { quotationId, status: { notIn: cancelledInvoiceStatuses } }, select: { id: true } })
+  if (existingInvoice || quotation.status === "invoiceCreated") throw new InvoiceExistsError(quotationId)
+  if (quotation.status !== "paymentConfirmed" && quotation.status !== "creditConfirmed") {
+    throw new QuotationNotConfirmedError(quotationId)
+  }
+  return quotation
+}
+
+/**
+ * Replaces an editable invoice's lines. A prepared invoice whose goods (products and quantities) change is a draft again:
+ * the preparer prepared other goods.
+ */
+async function replaceInvoiceLines(
+  tx: Prisma.TransactionClient,
+  invoiceId: number,
+  lines: readonly NewInvoiceLine[],
+  modified: { modifiedBy: string; modifiedAt: Date },
+  actor: Actor,
+) {
+  const oldLines = await tx.invoiceItem.findMany({ where: { invoiceId, isDeleted: false }, select: { productId: true, quantity: true } })
+  await tx.invoiceItem.updateMany({ where: { invoiceId, isDeleted: false }, data: { isDeleted: true, ...modified } })
+  await tx.invoiceItem.createMany({ data: lines.map((line) => ({ ...line, invoiceId, createdBy: actor.id })) })
+  await releasePicksBeyondLines(tx, invoiceId, lines, actor)
+  if (!sameGoods(oldLines, lines)) await backToDraft(tx, invoiceId, actor)
+}
+
 export function listInvoices({ q, since, status, type, customerId, quotationId, cancelRequested, ...page }: ListInvoicesQuery) {
+  const waitsForCancelDecision = { cancelRequestedAt: { not: null }, status: { notIn: cancelledInvoiceStatuses } }
   const where: Prisma.InvoiceWhereInput = {
     AND: [
       // Every word must match one of these.
@@ -146,10 +187,8 @@ export function listInvoices({ q, since, status, type, customerId, quotationId, 
         }
       }),
       // A draft or a cancel request still needs someone, so it stays in a list however old it is.
-      since
-        ? { OR: [{ createdAt: { gte: since } }, { status: { in: editableStatuses } }, { cancelRequestedAt: { not: null }, status: { notIn: cancelledInvoiceStatuses } }] }
-        : {},
-      cancelRequested ? { cancelRequestedAt: { not: null }, status: { notIn: cancelledInvoiceStatuses } } : {},
+      since ? { OR: [{ createdAt: { gte: since } }, { status: { in: editableStatuses } }, waitsForCancelDecision] } : {},
+      cancelRequested ? waitsForCancelDecision : {},
     ],
     ...(status && { status }),
     ...(type && { type }),
@@ -177,16 +216,12 @@ export function listInvoicesByIds(ids: number[]) {
 
 export async function getInvoice(id: number) {
   const invoice = await db.invoice.findUnique({ where: { id }, include: detailInclude })
-  if (!invoice) throw new NotFoundError("Invoice", String(id))
-  // They have pages of their own: the code tells a link that knows only the invoice's id (a unit's, a claim's old
-  // invoice) which one to open.
-  if (invoice.repairId !== null) throw new RepairInvoiceError(id)
-  if (invoice.warrantyClaimId !== null) throw new WarrantyInvoiceError(id)
-  const { deliveryNotes, serialPicks, ...rest } = invoice
+  assertSalesInvoice(invoice, id)
+  const { deliveryNotes, serialPicks, ...invoiceFields } = invoice
   const credited = invoice.creditNotes.filter(({ status }) => liveCreditNoteStatuses.includes(status)).map((note) => note.grandTotal)
   const left = invoice.grandTotal.sub(Prisma.Decimal.sum(0, ...credited))
   return {
-    ...rest,
+    ...invoiceFields,
     serialPicks: serialPicks.map(({ releasedAt, ...pick }) => ({ ...pick, isReturned: releasedAt !== null })),
     leftToCredit: left.isNegative() ? new Prisma.Decimal(0) : left,
     deliveryNote: deliveryNotes[0] ?? null,
@@ -197,28 +232,19 @@ export async function getInvoice(id: number) {
 /** The users who can be picked as the sales manager of an invoice made without a quotation (Admin → Dropdowns). */
 export const listSalesManagers = () => dropdownUsers("SALES_MANAGER")
 
+/** The users who can be picked as an invoice's item preparer (Admin → Dropdowns). */
+export const listItemPreparers = () => dropdownUsers("ITEM_PREPARER")
+
 export async function createInvoice({ quotationId, items, expectedGrandTotal, ...data }: CreateInvoiceBody, actor: Actor, requestKey?: string) {
   const settings = await getSettings()
 
   const { id } = await db.$transaction(async (tx) => {
-    const made = await documentMadeWith(tx, "Invoice", requestKey)
-    if (made) return { id: made }
-    // Locks the quotation, so two invoices for it can't be made at once (the partial unique index also stops that),
-    // and its VAT rates can't change while the invoice's lines are worked out from them.
-    await tx.$executeRaw`SELECT 1 FROM "Quotation" WHERE id = ${quotationId} FOR UPDATE`
-    const quotation = await tx.quotation.findUnique({ where: { id: quotationId } })
-    if (!quotation || quotation.isDeleted) throw new NotFoundError("Quotation", String(quotationId))
-    // A repair's or claim's quotation is invoiced with its job or claim (POST /repair-invoices, /warranty-invoices).
-    if (quotation.type === "service") throw new RepairQuotationError(quotationId)
-    if (quotation.type === "warranty") throw new WarrantyQuotationError(quotationId)
-    const live = await tx.invoice.findFirst({ where: { quotationId, status: { notIn: cancelledInvoiceStatuses } }, select: { id: true } })
-    if (live || quotation.status === "invoiceCreated") throw new InvoiceExistsError(quotationId)
-    if (quotation.status !== "paymentConfirmed" && quotation.status !== "creditConfirmed") {
-      throw new QuotationNotConfirmedError(quotationId)
-    }
+    const existingInvoiceId = await documentMadeWith(tx, "Invoice", requestKey)
+    if (existingInvoiceId) return { id: existingInvoiceId }
+    const quotation = await lockQuotationToInvoice(tx, quotationId)
     const { lines, totals } = await buildLines(tx, items, await quotationVat(tx, quotationId, settings))
     checkExpectedTotal("invoice", expectedGrandTotal, { lines, totals })
-    await assertStock(lines, tx)
+    await assertStock(tx, lines)
 
     const invoice = await tx.invoice.create({
       data: {
@@ -249,17 +275,17 @@ export async function createInvoice({ quotationId, items, expectedGrandTotal, ..
 
 export async function createDirectInvoice({ items, expectedGrandTotal, ...data }: CreateDirectInvoiceBody, actor: Actor, requestKey?: string) {
   const settings = await getSettings()
-  await assertActiveCustomer(data.customerId)
-  if (!(await isDropdownUser("SALES_MANAGER", data.salesManagerId))) {
-    throw new BadRequestError(`User ${data.salesManagerId} isn't one of the sales managers (Admin → Dropdowns)`)
-  }
 
   const { id } = await db.$transaction(async (tx) => {
-    const made = await documentMadeWith(tx, "Invoice", requestKey)
-    if (made) return { id: made }
+    const existingInvoiceId = await documentMadeWith(tx, "Invoice", requestKey)
+    if (existingInvoiceId) return { id: existingInvoiceId }
+    await assertActiveCustomer(data.customerId, tx)
+    if (!(await isDropdownUser("SALES_MANAGER", data.salesManagerId, tx))) {
+      throw new BadRequestError(`User ${data.salesManagerId} isn't one of the sales managers (Admin → Dropdowns)`)
+    }
     const { lines, totals } = await buildLines(tx, items, settingsVat(settings))
     checkExpectedTotal("invoice", expectedGrandTotal, { lines, totals })
-    await assertStock(lines, tx)
+    await assertStock(tx, lines)
     // Without a quotation, the invoice starts its own sales order, in its branch (modules/sales/sales-overview).
     const order = await tx.salesOrder.create({
       data: { orderNumber: await nextDocumentNumber(tx, "SO", actor.branchId), branchId: actor.branchId, createdBy: actor.id },
@@ -281,16 +307,17 @@ export async function createDirectInvoice({ items, expectedGrandTotal, ...data }
   return getInvoice(id)
 }
 
-// Drafts and prepared invoices. Sending `items` replaces every line, with the current product cost; a product on the
-// invoice's quotation keeps the quotation's VAT rate, any other gets the rate that applies now. A prepared invoice whose
-// goods (products and quantities) change is a draft again: the preparer prepared other goods.
+/**
+ * Drafts and prepared invoices. Sending `items` replaces every line, with the current product cost; a product on the
+ * invoice's quotation keeps the quotation's VAT rate, any other gets the rate that applies now.
+ */
 export async function updateInvoice(id: number, { items, expectedGrandTotal, ...data }: UpdateInvoiceBody, actor: Actor) {
   const settings = await getSettings()
 
   await db.$transaction(async (tx) => {
     // Locks the row, so an edit can't cross a finalize or another edit.
     await tx.$executeRaw`SELECT 1 FROM "Invoice" WHERE id = ${id} FOR UPDATE`
-    const before = await tx.invoice.findUnique({
+    const invoice = await tx.invoice.findUnique({
       where: { id },
       select: {
         status: true,
@@ -302,268 +329,25 @@ export async function updateInvoice(id: number, { items, expectedGrandTotal, ...
         cancelRequestedAt: true,
       },
     })
-    if (!before) throw new NotFoundError("Invoice", String(id))
-    if (before.repairId !== null) throw new RepairInvoiceError(id)
-    if (before.warrantyClaimId !== null) throw new WarrantyInvoiceError(id)
-    if (!editableStatuses.includes(before.status)) throw new InvoiceNotDraftError(id)
-    if (before.cancelRequestedAt !== null) throw new InvoiceCancelRequestedError(id)
-    assertPayment("sales", data.paymentMethod ?? before.paymentMethod, data.paymentDetails === undefined ? before.paymentDetails : data.paymentDetails)
+    assertSalesInvoice(invoice, id)
+    assertEditableInvoice(invoice, id)
+    const paymentDetails = data.paymentDetails === undefined ? invoice.paymentDetails : data.paymentDetails
+    assertPayment("sales", data.paymentMethod ?? invoice.paymentMethod, paymentDetails)
 
     const modified = { modifiedBy: actor.id, modifiedAt: new Date() }
     let totals
     if (items) {
-      const vat = before.quotationId === null ? settingsVat(settings) : await quotationVat(tx, before.quotationId, settings)
+      const vat = invoice.quotationId === null ? settingsVat(settings) : await quotationVat(tx, invoice.quotationId, settings)
       const built = await buildLines(tx, items, vat, await trackingTypesOnDraft(tx, id))
       checkExpectedTotal("invoice", expectedGrandTotal, built)
-      await assertStock(built.lines, tx)
-      const oldLines = await tx.invoiceItem.findMany({ where: { invoiceId: id, isDeleted: false }, select: { productId: true, quantity: true } })
-      await tx.invoiceItem.updateMany({ where: { invoiceId: id, isDeleted: false }, data: { isDeleted: true, ...modified } })
-      await tx.invoiceItem.createMany({ data: built.lines.map((line) => ({ ...line, invoiceId: id, createdBy: actor.id })) })
-      await releasePicksBeyondLines(tx, id, built.lines, actor)
-      if (!sameGoods(oldLines, built.lines)) await backToDraft(tx, id, actor)
+      await assertStock(tx, built.lines)
+      await replaceInvoiceLines(tx, id, built.lines, modified, actor)
       totals = built.totals
     }
     await tx.invoice.update({ where: { id }, data: { ...data, ...totals, ...modified } })
   })
   return getInvoice(id)
 }
-
-/**
- * Gives a prepared invoice (a service one may be a draft) its invoice number and commits its stock (no longer available; it leaves the warehouse when the
- * delivery note is issued). Every serial-tracked line needs its units scanned (409 SERIALS_MISSING); every scanned unit
- * is sold on it. Each line's warranty starts today. It also gets its draft delivery
- * note. A sales invoice must be prepared (409 ITEM_PREPARER_REQUIRED); none can wait for a cancel decision.
- */
-export async function finalizeInvoice(id: number, actor: Actor) {
-  const settings = await getSettings()
-  await db.$transaction(async (tx) => {
-    await tx.$executeRaw`SELECT 1 FROM "Invoice" WHERE id = ${id} FOR UPDATE`
-    const invoice = await tx.invoice.findUnique({
-      where: { id },
-      select: {
-        status: true,
-        repairId: true,
-        warrantyClaimId: true,
-        branchId: true,
-        type: true,
-        cancelRequestedAt: true,
-        items: {
-          where: { isDeleted: false },
-          select: { id: true, productId: true, quantity: true, warrantyMonths: true, trackingType: true, product: { select: { sku: true } } },
-        },
-      },
-    })
-    if (!invoice) throw new NotFoundError("Invoice", String(id))
-    if (invoice.repairId !== null) throw new RepairInvoiceError(id)
-    if (invoice.warrantyClaimId !== null) throw new WarrantyInvoiceError(id)
-    if (!editableStatuses.includes(invoice.status)) throw new InvoiceNotDraftError(id)
-    if (invoice.cancelRequestedAt !== null) throw new InvoiceCancelRequestedError(id)
-    if (invoice.type === "sales" && invoice.status !== "prepared") throw new ItemPreparerRequiredError(id)
-
-    // In the invoice's branch, so the number matches the document whoever finalizes it.
-    const invoiceNumber = await nextDocumentNumber(tx, "IN", invoice.branchId)
-    await finalizeStock(tx, id, invoiceNumber, invoice.items, actor)
-
-    const day = today(settings.timezone)
-    for (const item of invoice.items) {
-      await tx.invoiceItem.update({
-        where: { id: item.id },
-        data: { warrantyEndsAt: item.warrantyMonths > 0 ? addMonths(day, item.warrantyMonths) : null },
-      })
-    }
-
-    const now = new Date()
-    await tx.invoice.update({
-      where: { id },
-      data: { status: "finalized", invoiceNumber, finalizedBy: actor.id, finalizedAt: now, modifiedBy: actor.id, modifiedAt: now },
-    })
-    // The delivery note is made by the finalizer, so it gets their branch (which may not be the invoice's). It's a draft
-    // until issued, when it gets its final number (delivery-notes.service.ts).
-    await createDeliveryNote(tx, id, actor)
-  })
-  return getInvoice(id)
-}
-
-
-/** A finalized invoice's draft delivery note, made by the finalizer (so it gets their branch, which may not be the invoice's). */
-export async function createDeliveryNote(tx: Prisma.TransactionClient, invoiceId: number, actor: Actor) {
-  await tx.deliveryNote.create({
-    data: {
-      deliveryNoteNumber: await nextDocumentNumber(tx, "DN", actor.branchId, { draft: true }),
-      invoiceId,
-      branchId: actor.branchId,
-      createdBy: actor.id,
-    },
-  })
-}
-
-/**
- * A new draft delivery note for a finalized invoice whose note was cancelled (a mistake on it). The invoice's stock
- * stayed committed, so nothing moves and the invoice's status doesn't change.
- */
-export async function makeNewDeliveryNote(id: number, actor: Actor) {
-  await db.$transaction(async (tx) => {
-    await tx.$executeRaw`SELECT 1 FROM "Invoice" WHERE id = ${id} FOR UPDATE`
-    const invoice = await tx.invoice.findUnique({
-      where: { id },
-      select: { status: true, isImported: true, repairId: true, warrantyClaimId: true, cancelRequestedAt: true, deliveryNotes: liveDeliveryNotes },
-    })
-    if (!invoice) throw new NotFoundError("Invoice", String(id))
-    if (invoice.repairId !== null) throw new RepairInvoiceError(id)
-    if (invoice.warrantyClaimId !== null) throw new WarrantyInvoiceError(id)
-    if (invoice.isImported) throw new InvoiceImportedError(id)
-    if (invoice.status !== "finalized") throw new InvoiceNotFinalizedError(id)
-    if (invoice.cancelRequestedAt !== null) throw new InvoiceCancelRequestedError(id)
-    const live = invoice.deliveryNotes[0]
-    if (live) throw new DeliveryNoteExistsError(live.deliveryNoteNumber)
-    await createDeliveryNote(tx, id, actor)
-  })
-  return getInvoice(id)
-}
-
-const liveDeliveryNotes = {
-  where: { status: { not: "cancelled" } },
-  select: { deliveryNoteNumber: true },
-} satisfies Prisma.Invoice$deliveryNotesArgs
-
-// Only cancelling a finalized invoice can need approval (Admin → Approvals, INVOICE_CANCELLATIONS): its committed stock
-// comes back. Then INVOICES.CANCEL only asks (the reason, who and when are kept on the invoice, nothing else changes,
-// and the invoice can't be edited, scanned or given a delivery note meanwhile; the request is a `requested` Approval
-// row); INVOICES.APPROVE_CANCEL then cancels it, or REJECT_CANCEL clears the request, and the one who asked may
-// withdraw it. Otherwise it is cancelled at once, an automatic approval. A draft or prepared invoice is cancelled at
-// once, with no approval: nothing was committed.
-const CANCEL_SCREEN = "INVOICE_CANCELLATIONS"
-
-type LockedInvoice = Awaited<ReturnType<typeof lockForCancel>>
-
-/** Locks the invoice and reads what cancelling needs; refuses one that isn't a sale's, is cancelled or was imported. */
-async function lockForCancel(tx: Prisma.TransactionClient, id: number) {
-  await tx.$executeRaw`SELECT 1 FROM "Invoice" WHERE id = ${id} FOR UPDATE`
-  const invoice = await tx.invoice.findUnique({
-    where: { id },
-    select: {
-      status: true,
-      invoiceNumber: true,
-      isImported: true,
-      repairId: true,
-      warrantyClaimId: true,
-      cancelRequestedBy: true,
-      cancelRequestedAt: true,
-      cancelReason: true,
-      items: { where: { isDeleted: false }, select: { productId: true, quantity: true } },
-      deliveryNotes: liveDeliveryNotes,
-    },
-  })
-  if (!invoice) throw new NotFoundError("Invoice", String(id))
-  if (invoice.repairId !== null) throw new RepairInvoiceError(id)
-  if (invoice.warrantyClaimId !== null) throw new WarrantyInvoiceError(id)
-  if (cancelledInvoiceStatuses.includes(invoice.status)) throw new InvoiceCancelledError(id)
-  if (invoice.isImported) throw new InvoiceImportedError(id)
-  return invoice
-}
-
-/** A finalized invoice is cancelled only once its delivery note is (docs/decisions/document-lifecycles.md rule 4). */
-function assertDeliveryNoteCancelled(invoice: LockedInvoice) {
-  const liveNote = invoice.deliveryNotes[0]
-  if (liveNote) throw new DeliveryNoteNotCancelledError(liveNote.deliveryNoteNumber)
-}
-
-function assertMayCancelFinalized(granted: readonly PermissionKey[]) {
-  if (!granted.includes("INVOICES.CANCEL_FINALIZED")) {
-    throw new ForbiddenError("INVOICES.CANCEL_FINALIZED", "You may not cancel a finalized invoice: ask someone who may")
-  }
-}
-
-/**
- * Cancels it at the stage it is at (cancelled, cancelledAfterPrepared, cancelledAfterFinalized). A draft's or prepared
- * invoice's scanned units are released; a finalized one's committed stock becomes available again and its units go
- * back in stock (its delivery note is cancelled, so the goods never left). The quotation doesn't change.
- */
-async function cancelLocked(tx: Prisma.TransactionClient, id: number, invoice: LockedInvoice, reason: string, actor: Actor) {
-  await cancelSaleStock(tx, id, invoice, actor)
-  const now = new Date()
-  await tx.invoice.update({
-    where: { id },
-    data: {
-      status: cancelledStatusOf(invoice.status),
-      cancelReason: reason,
-      cancelledBy: actor.id,
-      cancelledAt: now,
-      modifiedBy: actor.id,
-      modifiedAt: now,
-    },
-  })
-}
-
-/**
- * Cancels the invoice with the reason. A finalized one, once its delivery note is cancelled: at once, or, when that
- * needs approval, it asks (409 INVOICE_CANCEL_REQUESTED when it is already asked). Cancelling a finalized one at once
- * needs INVOICES.CANCEL_FINALIZED; asking doesn't, its approver needs it.
- */
-export async function cancelInvoice(id: number, reason: string, actor: Actor, granted: readonly PermissionKey[]) {
-  await db.$transaction(async (tx) => {
-    const invoice = await lockForCancel(tx, id)
-    if (invoice.cancelRequestedAt !== null) throw new InvoiceCancelRequestedError(id)
-    if (invoice.status !== "finalized") return cancelLocked(tx, id, invoice, reason, actor)
-    assertDeliveryNoteCancelled(invoice)
-    if (await isApprovalRequired(CANCEL_SCREEN, tx)) return requestCancel(tx, id, reason, actor)
-    assertMayCancelFinalized(granted)
-    await cancelLocked(tx, id, invoice, reason, actor)
-    await recordApproval(tx, { screen: CANCEL_SCREEN, documentId: id, decision: "approved", isAutomatic: true }, actor)
-  })
-  return getInvoice(id)
-}
-
-async function requestCancel(tx: Prisma.TransactionClient, id: number, reason: string, actor: Actor) {
-  const now = new Date()
-  await tx.invoice.update({
-    where: { id },
-    data: { cancelReason: reason, cancelRequestedBy: actor.id, cancelRequestedAt: now, modifiedBy: actor.id, modifiedAt: now },
-  })
-  await recordApproval(tx, { screen: CANCEL_SCREEN, documentId: id, decision: "requested", reason }, actor)
-}
-
-/** Approves the request: the invoice is cancelled with its reason. A finalized one also needs INVOICES.CANCEL_FINALIZED. */
-export async function approveCancel(id: number, actor: Actor, granted: readonly PermissionKey[]) {
-  await db.$transaction(async (tx) => {
-    const invoice = await lockForCancel(tx, id)
-    if (invoice.cancelRequestedAt === null || invoice.cancelReason === null) throw new NoCancelRequestError(id)
-    if (invoice.status === "finalized") {
-      assertDeliveryNoteCancelled(invoice)
-      assertMayCancelFinalized(granted)
-    }
-    await cancelLocked(tx, id, invoice, invoice.cancelReason, actor)
-    await recordApproval(tx, { screen: CANCEL_SCREEN, documentId: id, decision: "approved" }, actor)
-  })
-  return getInvoice(id)
-}
-
-/**
- * Rejects the request (with a reason) or, `withdraw`, takes it back (only the one who asked). The invoice stays as it was;
- * the request's reason stays in its Approval history (the `requested` row).
- */
-export async function clearCancelRequest(id: number, actor: Actor, decision: { reject: string } | "withdraw") {
-  await db.$transaction(async (tx) => {
-    const invoice = await lockForCancel(tx, id)
-    if (invoice.cancelRequestedAt === null) throw new NoCancelRequestError(id)
-    if (decision === "withdraw" && invoice.cancelRequestedBy !== actor.id) throw new NotCancelRequesterError(id)
-    await tx.invoice.update({
-      where: { id },
-      data: { cancelReason: null, cancelRequestedBy: null, cancelRequestedAt: null, modifiedBy: actor.id, modifiedAt: new Date() },
-    })
-    await recordApproval(
-      tx,
-      decision === "withdraw"
-        ? { screen: CANCEL_SCREEN, documentId: id, decision: "withdrawn" }
-        : { screen: CANCEL_SCREEN, documentId: id, decision: "rejected", reason: decision.reject },
-      actor,
-    )
-  })
-  return getInvoice(id)
-}
-
-/** The users who can be picked as an invoice's item preparer (Admin → Dropdowns). */
-export const listItemPreparers = () => dropdownUsers("ITEM_PREPARER")
 
 /**
  * Sets or changes the item preparer, which makes the invoice prepared. Every serial-tracked unit must be scanned first
@@ -586,11 +370,8 @@ export async function setItemPreparer(id: number, userId: string, actor: Actor) 
         items: { where: { isDeleted: false }, select: { productId: true, quantity: true, trackingType: true, product: { select: { sku: true } } } },
       },
     })
-    if (!invoice) throw new NotFoundError("Invoice", String(id))
-    if (invoice.repairId !== null) throw new RepairInvoiceError(id)
-    if (invoice.warrantyClaimId !== null) throw new WarrantyInvoiceError(id)
-    if (!editableStatuses.includes(invoice.status)) throw new InvoiceNotDraftError(id)
-    if (invoice.cancelRequestedAt !== null) throw new InvoiceCancelRequestedError(id)
+    assertSalesInvoice(invoice, id)
+    assertEditableInvoice(invoice, id)
     await assertSerialsScanned(tx, id, invoice.items)
     const now = new Date()
     await tx.invoice.update({ where: { id }, data: { status: "prepared", itemPreparerId: userId, modifiedBy: actor.id, modifiedAt: now } })
@@ -598,7 +379,96 @@ export async function setItemPreparer(id: number, userId: string, actor: Actor) 
   return getInvoice(id)
 }
 
-export async function assertActiveCustomer(id: string) {
-  const customer = await db.customer.findUnique({ where: { id }, select: { isDeleted: true } })
+/**
+ * Gives a prepared invoice its invoice number and commits its stock (no longer available; it leaves the warehouse when the
+ * delivery note is issued). Every serial-tracked line needs its units scanned (409 SERIALS_MISSING); every scanned unit
+ * is sold on it. Each line's warranty starts today. It also gets its draft delivery note. A sales invoice must be
+ * prepared (409 ITEM_PREPARER_REQUIRED; another type may be a draft); none can wait for a cancel decision.
+ */
+export async function finalizeInvoice(id: number, actor: Actor) {
+  const settings = await getSettings()
+  await db.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT 1 FROM "Invoice" WHERE id = ${id} FOR UPDATE`
+    const invoice = await tx.invoice.findUnique({
+      where: { id },
+      select: {
+        status: true,
+        repairId: true,
+        warrantyClaimId: true,
+        branchId: true,
+        type: true,
+        cancelRequestedAt: true,
+        items: {
+          where: { isDeleted: false },
+          select: { id: true, productId: true, quantity: true, warrantyMonths: true, trackingType: true, product: { select: { sku: true } } },
+        },
+      },
+    })
+    assertSalesInvoice(invoice, id)
+    assertEditableInvoice(invoice, id)
+    if (invoice.type === "sales" && invoice.status !== "prepared") throw new ItemPreparerRequiredError(id)
+
+    // In the invoice's branch, so the number matches the document whoever finalizes it.
+    const invoiceNumber = await nextDocumentNumber(tx, "IN", invoice.branchId)
+    await finalizeStock(tx, id, invoiceNumber, invoice.items, actor)
+
+    const day = today(settings.timezone)
+    for (const item of invoice.items) {
+      await tx.invoiceItem.update({
+        where: { id: item.id },
+        data: { warrantyEndsAt: item.warrantyMonths > 0 ? addMonths(day, item.warrantyMonths) : null },
+      })
+    }
+
+    const now = new Date()
+    await tx.invoice.update({
+      where: { id },
+      data: { status: "finalized", invoiceNumber, finalizedBy: actor.id, finalizedAt: now, modifiedBy: actor.id, modifiedAt: now },
+    })
+    await createDeliveryNote(tx, id, actor)
+  })
+  return getInvoice(id)
+}
+
+/**
+ * A finalized invoice's draft delivery note, in the branch of the one making it (which may not be the invoice's). It gets
+ * its final number when issued (delivery-notes.service.ts).
+ */
+export async function createDeliveryNote(tx: Prisma.TransactionClient, invoiceId: number, actor: Actor) {
+  await tx.deliveryNote.create({
+    data: {
+      deliveryNoteNumber: await nextDocumentNumber(tx, "DN", actor.branchId, { draft: true }),
+      invoiceId,
+      branchId: actor.branchId,
+      createdBy: actor.id,
+    },
+  })
+}
+
+/**
+ * A new draft delivery note for a finalized invoice whose note was cancelled (a mistake on it). The invoice's stock
+ * stayed committed, so nothing moves and the invoice's status doesn't change.
+ */
+export async function makeNewDeliveryNote(id: number, actor: Actor) {
+  await db.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT 1 FROM "Invoice" WHERE id = ${id} FOR UPDATE`
+    const invoice = await tx.invoice.findUnique({
+      where: { id },
+      select: { status: true, isImported: true, repairId: true, warrantyClaimId: true, cancelRequestedAt: true, deliveryNotes: liveDeliveryNotes },
+    })
+    assertSalesInvoice(invoice, id)
+    if (invoice.isImported) throw new InvoiceImportedError(id)
+    if (invoice.status !== "finalized") throw new InvoiceNotFinalizedError(id)
+    if (invoice.cancelRequestedAt !== null) throw new InvoiceCancelRequestedError(id)
+    const liveNote = invoice.deliveryNotes[0]
+    if (liveNote) throw new DeliveryNoteExistsError(liveNote.deliveryNoteNumber)
+    await createDeliveryNote(tx, id, actor)
+  })
+  return getInvoice(id)
+}
+
+/** Inside a transaction pass its client as `reader`: `db` would wait for a second connection while holding the first. */
+export async function assertActiveCustomer(id: string, reader: Prisma.TransactionClient | typeof db = db) {
+  const customer = await reader.customer.findUnique({ where: { id }, select: { isDeleted: true } })
   if (!customer || customer.isDeleted) throw new BadRequestError(`Customer ${id} doesn't exist or is deleted`)
 }

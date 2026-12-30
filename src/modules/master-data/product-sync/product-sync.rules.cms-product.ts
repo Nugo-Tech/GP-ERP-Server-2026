@@ -3,6 +3,11 @@
 // ("S6-EH1P6K-L-PRO", "Single Phase - Hybrid") where the new ones hold the real name and description. The product
 // entry comes before the replacement entry (docs/plans/contentful-products.md §3).
 
+/** Every new SKU: exactly 15 characters, A–Z and 0–9 (padded with X). Older SKUs that break it are kept as they are. */
+export const SKU_RULE = /^[A-Z0-9]{15}$/
+
+const NOT_APPLICABLE = /^n\/?a$/i
+
 export type EntryFields = Record<string, unknown>
 export type Entry = { id: string; fields: EntryFields }
 
@@ -26,14 +31,9 @@ export type CmsProduct = {
   contentfulReplacementEntryId: string | null
 }
 
-/** Every new SKU: exactly 15 characters, A–Z and 0–9 (padded with X). Older SKUs that break it are kept as they are. */
-export const SKU_RULE = /^[A-Z0-9]{15}$/
-
 export function skuKey(sku: string): string {
   return sku.trim().toUpperCase()
 }
-
-const NOT_APPLICABLE = /^n\/?a$/i
 
 /** Trimmed text with runs of spaces and tabs made one space; empty and "N/A" are null. Cut to `max`. */
 export function text(value: unknown, max = 5000): string | null {

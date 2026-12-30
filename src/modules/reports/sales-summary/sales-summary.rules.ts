@@ -3,7 +3,7 @@ import { BadRequestError } from "#http/errors.js"
 
 export const MONTHS = 6
 
-export function checkMonth(month: string, currentMonth: string) {
+export function assertMonth(month: string, currentMonth: string) {
   if (month > currentMonth) throw new BadRequestError("Choose this month or an earlier one.")
 }
 

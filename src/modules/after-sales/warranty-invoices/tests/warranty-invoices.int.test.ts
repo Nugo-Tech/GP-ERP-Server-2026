@@ -37,6 +37,10 @@ let saleId: number // finalized, to customerId: the faulty unit was sold on it, 
 let faultyId: number
 let replacementId: number // in stock in Main
 let claimId: number
+let buyerId: string // another customer
+let buyerSaleId: number // finalized, to buyerId
+let buyerUnitId: number // sold on it
+const otherClaimIds: number[] = []
 let invoiceId: number
 let restoreVerifiers: () => Promise<void>
 let restoreIssuers: () => Promise<void>
@@ -120,6 +124,24 @@ beforeAll(async () => {
   replacementId = (await db.serialItem.create({ data: { productId, serialNumber: `TEST-WI-${stamp}-R`, warehouseId: mainId } })).id
   await putStockInMain(productId, 1)
 
+  buyerId = (await db.customer.create({ data: { code: `TEST-${stamp}-B`, type: "B2B", name: `Test Buyer ${stamp}`, country: "LKA" } })).id
+  buyerSaleId = (
+    await db.invoice.create({
+      data: {
+        draftNumber: `TEST-WI-${stamp}-B-draft`,
+        invoiceNumber: `TEST-WI-${stamp}-B`,
+        status: "finalized",
+        finalizedAt: new Date(),
+        salesOrderId: (await db.salesOrder.create({ data: { orderNumber: `TEST-WI-SO-${stamp}-B`, branchId } })).id,
+        customerId: buyerId,
+        salesManagerId: user.id,
+        dueDate: new Date(),
+        branchId,
+      },
+    })
+  ).id
+  buyerUnitId = (await db.serialItem.create({ data: { productId, serialNumber: `TEST-WI-${stamp}-B`, status: "sold", invoiceId: buyerSaleId } })).id
+
   const claim = await call("POST", "/troubleshoots", {
     isNonGp: false,
     customerId,
@@ -137,25 +159,28 @@ afterAll(async () => {
   // First, so a failing delete below can't leave the real verifiers and issuers lost.
   await restoreVerifiers()
   await restoreIssuers()
-  const invoices = await db.invoice.findMany({ where: { warrantyClaimId: claimId }, select: { id: true } })
+  const claimIds = [claimId, ...otherClaimIds]
+  const unitIds = [faultyId, replacementId, buyerUnitId]
+  const saleIds = [saleId, buyerSaleId]
+  const invoices = await db.invoice.findMany({ where: { warrantyClaimId: { in: claimIds } }, select: { id: true } })
   const ids = invoices.map((invoice) => invoice.id)
   await db.deliveryNote.deleteMany({ where: { invoiceId: { in: ids } } })
   await db.invoiceSerialItem.deleteMany({ where: { invoiceId: { in: ids } } })
-  await db.serialItemMovement.deleteMany({ where: { serialItemId: { in: [faultyId, replacementId] } } })
+  await db.serialItemMovement.deleteMany({ where: { serialItemId: { in: unitIds } } })
   await db.stockMovement.deleteMany({ where: { productId } })
-  await db.invoiceItem.deleteMany({ where: { invoiceId: { in: [...ids, saleId] } } })
+  await db.invoiceItem.deleteMany({ where: { invoiceId: { in: [...ids, ...saleIds] } } })
   // The claim's invoices and the claim point at the faulty unit, and the faulty unit at the sale.
   await db.invoice.deleteMany({ where: { id: { in: ids } } })
-  await db.troubleshootEvent.deleteMany({ where: { troubleshootId: claimId } })
-  await db.troubleshoot.deleteMany({ where: { id: claimId } })
-  await db.serialItem.deleteMany({ where: { id: { in: [faultyId, replacementId] } } })
-  const orders = await db.salesOrder.findMany({ where: { invoices: { some: { id: saleId } } }, select: { id: true } })
-  await db.invoice.deleteMany({ where: { id: saleId } })
+  await db.troubleshootEvent.deleteMany({ where: { troubleshootId: { in: claimIds } } })
+  await db.troubleshoot.deleteMany({ where: { id: { in: claimIds } } })
+  await db.serialItem.deleteMany({ where: { id: { in: unitIds } } })
+  const orders = await db.salesOrder.findMany({ where: { invoices: { some: { id: { in: saleIds } } } }, select: { id: true } })
+  await db.invoice.deleteMany({ where: { id: { in: saleIds } } })
   await db.salesOrder.deleteMany({ where: { id: { in: orders.map((order) => order.id) } } })
   await db.stockLevel.deleteMany({ where: { productId } })
   await db.product.deleteMany({ where: { id: productId } })
   await db.category.deleteMany({ where: { name: `TEST-${stamp}` } })
-  await db.customer.deleteMany({ where: { id: customerId } })
+  await db.customer.deleteMany({ where: { id: { in: [customerId, buyerId] } } })
   await cleanupTestUsers()
   await app.close()
 })
@@ -307,5 +332,64 @@ describe("a warranty claim's invoice", () => {
     expect(claim.invoices.map((invoice: { status: string }) => invoice.status)).toEqual(["cancelled", "cancelledAfterFinalized"])
     const list = (await call("GET", `/warranty-invoices?q=${encodeURIComponent(`TEST-${stamp}`)}`, undefined, viewer)).json()
     expect(list.total).toBe(2)
+  })
+})
+
+// A claim's unit can have become someone else's: a claim saved before knownUnit refused units in stock on a non-GP claim,
+// or a GP claim's unit returned and sold again meanwhile. Issuing goes on, but only the claim customer's unit is replaced.
+describe("a claim whose unit is another customer's by the time it is issued", () => {
+  const report = { installationDate: "2022-04-01", installerName: "Solar", country: "Sri Lanka", city: "Colombo" }
+  const buyerUnit = () => db.serialItem.findUniqueOrThrow({ where: { id: buyerUnitId }, select: { status: true, invoiceId: true } })
+  const replacedOn = (warrantyInvoiceId: number) => [
+    db.serialItem.update({ where: { id: buyerUnitId }, data: { status: "replaced" } }),
+    db.serialItemMovement.create({ data: { serialItemId: buyerUnitId, fromStatus: "sold", toStatus: "replaced", invoiceId: warrantyInvoiceId } }),
+  ]
+
+  /** A new claim, confirmed for replacement and linked to the buyer's unit. */
+  async function claimOnBuyersUnit(body: object) {
+    const id: number = (await call("POST", "/troubleshoots", { ...report, ...body })).json().id
+    otherClaimIds.push(id)
+    await db.troubleshoot.update({ where: { id }, data: { status: "replacementConfirmed", confirmedAt: new Date(), serialItemId: buyerUnitId } })
+    return id
+  }
+
+  /** The claim's warranty invoice, from its draft to its delivery note issued. */
+  async function issue(troubleshootId: number, body: object = {}) {
+    const made = await call("POST", "/warranty-invoices", { troubleshootId, lines: [{ productId, quantity: 1, warranty: { choice: "full" } }], ...body })
+    expect(made.statusCode).toBe(201)
+    const id: number = made.json().id
+    await call("POST", `/warranty-invoices/${id}/serials/scan`, { code: `TEST-WI-${stamp}-R`, warehouseId: mainId })
+    const noteId = (await call("POST", `/warranty-invoices/${id}/finalize`)).json().deliveryNote.id
+    await call("POST", `/delivery-notes/${noteId}/verifier`, { userId: user.id, warehouseId: mainId })
+    expect((await call("POST", `/delivery-notes/${noteId}/issuer`, { userId: issuer.id }, issuer)).statusCode).toBe(200)
+    expect((await call("GET", `/troubleshoots/${troubleshootId}`)).json().status).toBe("issued")
+    return id
+  }
+
+  const reverse = async (id: number) => expect((await call("POST", `/warranty-invoices/${id}/cancel`, { reason: "Test" })).statusCode).toBe(200)
+
+  it("issues a non-GP claim and leaves the buyer's unit sold", async () => {
+    const id = await issue(await claimOnBuyersUnit({ isNonGp: true, customerName: "Nimal", customerPhone: "0771234567", serialNumber: `TEST-WI-${stamp}-UNKNOWN`, model: "Other 5K" }), { customerId })
+    expect(await buyerUnit()).toEqual({ status: "sold", invoiceId: buyerSaleId })
+
+    // Its buyer's own claim replaces it later: reversing this one doesn't undo that.
+    await db.$transaction(replacedOn(invoiceId))
+    await reverse(id)
+    expect((await buyerUnit()).status).toBe("replaced")
+    await db.serialItem.update({ where: { id: buyerUnitId }, data: { status: "sold" } })
+  })
+
+  it("puts back on Reverse issue a unit that this claim had wrongly replaced before the check", async () => {
+    const id = await issue(await claimOnBuyersUnit({ isNonGp: true, customerName: "Nimal", customerPhone: "0771234567", serialNumber: `TEST-WI-${stamp}-UNKNOWN`, model: "Other 5K" }), { customerId })
+    await db.$transaction(replacedOn(id))
+    await reverse(id)
+    expect(await buyerUnit()).toEqual({ status: "sold", invoiceId: buyerSaleId })
+  })
+
+  it("issues a GP claim whose unit was returned and sold to someone else, and leaves that unit sold", async () => {
+    const id = await issue(await claimOnBuyersUnit({ customerId, oldInvoiceId: saleId, serialNumber: `TEST-WI-${stamp}-UNKNOWN`, productId }))
+    expect(await buyerUnit()).toEqual({ status: "sold", invoiceId: buyerSaleId })
+    await reverse(id)
+    expect((await buyerUnit()).status).toBe("sold")
   })
 })

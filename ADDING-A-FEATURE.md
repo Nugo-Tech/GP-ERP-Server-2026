@@ -239,7 +239,8 @@ approval.
 **File:** `src/modules/master-data/suppliers/suppliers.schema.ts` (new)
 
 This file defines what the API accepts and returns. Fastify validates every request against it (400 on bad input),
-shapes every response with it, and `/docs` is generated from it.
+shapes every response with it, and `/docs` is generated from it. The order is the same in every schema file: reusable
+validators, enums, requests, responses, types (`.claude/skills/backend-code/SKILL.md` → "The order inside each file").
 
 ```ts
 import { z } from "zod"
@@ -247,39 +248,14 @@ import { pageQuery, pageResult } from "#http/pagination.js"
 
 const supplierId = z.string().regex(/^SUP\d{5,}$/, "Must be a supplier id like SUP00001")
 
+const phone = z.string().trim().regex(/^\+?\d{7,15}$/, "Must be a phone number like +94771234567, with no spaces")
+
 export const supplierIdParams = z.object({ id: supplierId })
-
-// Response: every column the client may see, audit columns included.
-export const supplier = z.object({
-  id: z.string(),
-  code: z.string(),
-  name: z.string(),
-  phones: z.array(z.string()),
-  email: z.string().nullable(),
-  houseNumber: z.string().nullable(),
-  street: z.string().nullable(),
-  city: z.string().nullable(),
-  district: z.string().nullable(),
-  province: z.string().nullable(),
-  country: z.string(),
-  vatNumber: z.string().nullable(),
-  tinNumber: z.string().nullable(),
-  pvNumber: z.string().nullable(),
-  createdBy: z.string().nullable(),
-  createdAt: z.date(),
-  modifiedBy: z.string().nullable(),
-  modifiedAt: z.date().nullable(),
-  isDeleted: z.boolean(),
-})
-
-export const supplierPage = pageResult(supplier) // { data: Supplier[], total }
 
 export const listSuppliersQuery = pageQuery.extend({
   q: z.string().trim().min(1).optional().describe("Case-insensitive partial match on code, name or email"),
   includeDeleted: z.stringbool().default(false).describe("Include deleted suppliers"),
 })
-
-const phone = z.string().trim().regex(/^\+?\d{7,15}$/, "Must be a phone number like +94771234567, with no spaces")
 
 // Fields a client may send. Never the id or the audit columns: those are set by the server.
 const supplierFields = z.object({
@@ -316,6 +292,31 @@ export const createSupplierBody = supplierFields.extend({
 export const updateSupplierBody = supplierFields
   .extend({ isDeleted: z.boolean().describe("true = deleted: hidden from lists by default") })
   .partial()
+
+// Response: every column the client may see, audit columns included.
+export const supplier = z.object({
+  id: z.string(),
+  code: z.string(),
+  name: z.string(),
+  phones: z.array(z.string()),
+  email: z.string().nullable(),
+  houseNumber: z.string().nullable(),
+  street: z.string().nullable(),
+  city: z.string().nullable(),
+  district: z.string().nullable(),
+  province: z.string().nullable(),
+  country: z.string(),
+  vatNumber: z.string().nullable(),
+  tinNumber: z.string().nullable(),
+  pvNumber: z.string().nullable(),
+  createdBy: z.string().nullable(),
+  createdAt: z.date(),
+  modifiedBy: z.string().nullable(),
+  modifiedAt: z.date().nullable(),
+  isDeleted: z.boolean(),
+})
+
+export const supplierPage = pageResult(supplier) // { data: Supplier[], total }
 
 export type ListSuppliersQuery = z.infer<typeof listSuppliersQuery>
 export type CreateSupplierBody = z.infer<typeof createSupplierBody>
@@ -374,16 +375,16 @@ export async function getSupplier(id: string) {
   return supplier
 }
 
-export function createSupplier(data: CreateSupplierBody, actor: Actor) {
-  return db.supplier.create({ data: { ...data, createdBy: actor.id } })
+export function createSupplier(body: CreateSupplierBody, actor: Actor) {
+  return db.supplier.create({ data: { ...body, createdBy: actor.id } })
 }
 
 // Unknown id → Prisma P2025 → 404 (platform/http/error-handler.plugin.ts).
-export function updateSupplier(id: string, data: UpdateSupplierBody, actor: Actor) {
-  return db.supplier.update({ where: { id }, data: { ...data, modifiedBy: actor.id, modifiedAt: new Date() } })
+export function updateSupplier(id: string, body: UpdateSupplierBody, actor: Actor) {
+  return db.supplier.update({ where: { id }, data: { ...body, modifiedBy: actor.id, modifiedAt: new Date() } })
 }
 
-/** Suppliers are never deleted: they're deactivated, so their history stays. `PATCH { isDeleted: false }` restores one. */
+/** A soft delete, so the supplier's history stays. `PATCH { isDeleted: false }` restores it. */
 export async function deleteSupplier(id: string, actor: Actor) {
   await updateSupplier(id, { isDeleted: true }, actor)
 }

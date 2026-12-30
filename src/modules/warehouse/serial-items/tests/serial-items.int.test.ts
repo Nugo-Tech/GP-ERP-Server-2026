@@ -116,6 +116,43 @@ describe("serial items", () => {
     expect(res.json().movements.at(-1).remarks).toBe(`Serial corrected: ${serial(2)} → ${serial(5)}`)
   })
 
+  it("never gives a unit and its own accessory one serial, whichever side is corrected", async () => {
+    const unit = await db.serialItem.create({
+      data: { productId, serialNumber: serial(20), accessories: { create: { accessoryId, serialNumber: wifi(20) } } },
+    })
+    const patch = (payload: object) =>
+      app.inject({ method: "PATCH", url: `/api/v1/serial-items/${unit.id}`, headers: { cookie: user.cookie }, payload })
+    const withAccessory = (serialNumber: string) => ({ accessories: [{ accessoryId, serialNumber }] })
+
+    for (const payload of [
+      { serialNumber: wifi(20).toLowerCase() },
+      withAccessory(serial(20).toLowerCase()),
+      { serialNumber: serial(20), ...withAccessory(serial(20)) },
+      { serialNumber: serial(21), ...withAccessory(serial(21).toLowerCase()) },
+    ]) {
+      const res = await patch(payload)
+      expect(res.statusCode).toBe(409)
+      expect(res.json().error.code).toBe("SERIAL_NUMBERS_TAKEN")
+    }
+    expect((await patch({ palletNumber: "PAL-20" })).statusCode).toBe(200)
+    // Its own serial in another case, and the two scanned the wrong way round, are fine.
+    expect((await patch({ serialNumber: serial(20).toLowerCase() })).statusCode).toBe(200)
+    const swapped = await patch({ serialNumber: wifi(20), ...withAccessory(serial(20)) })
+    expect(swapped.json()).toMatchObject({ serialNumber: wifi(20), accessories: [{ serialNumber: serial(20) }] })
+    await db.serialItemMovement.deleteMany({ where: { serialItemId: unit.id } })
+    await db.serialItemAccessory.deleteMany({ where: { serialItemId: unit.id } })
+    await db.serialItem.delete({ where: { id: unit.id } })
+  })
+
+  it("refuses ids larger than the database holds", async () => {
+    const tooLarge = 2147483648
+    expect((await get(`/${tooLarge}`)).statusCode).toBe(400)
+    expect((await get(`?warehouseId=${tooLarge}`)).statusCode).toBe(400)
+    const patch = await app.inject({ method: "PATCH", url: `/api/v1/serial-items/${tooLarge}`, headers: { cookie: user.cookie }, payload: { palletNumber: null } })
+    expect(patch.statusCode).toBe(400)
+    expect((await get("/2147483647")).statusCode).toBe(404)
+  })
+
   it("lists serial products whose stock isn't all units with a serial, or gives one product's figures", async () => {
     expect((await get("/stock-check")).json().some((row: { productId: string }) => row.productId === productId)).toBe(false)
     expect((await get(`/stock-check?productId=${productId}`)).json()).toEqual([expect.objectContaining({ productId, withoutSerial: 0 })])

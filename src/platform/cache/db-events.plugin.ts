@@ -17,12 +17,15 @@ import { cache } from "./cache.js"
 
 export const DB_CHANGE_CHANNEL = "db_change"
 
+const INVALIDATE_RETRY_MS = { first: 250, longest: 5_000 }
+const EVERY_TABLE = "*"
+
 export const dbEvents = new EventEmitter<{
   change: [table: string]
   notification: [channel: string, payload: string]
   reconnect: []
 }>()
-// Each live module adds one "notification" listener at startup (12 so far), past Node's default warning at 10. A
+// Each live module adds one "notification" listener at startup, past Node's default warning at 10. A
 // higher bound keeps the warning for a real leak (listeners added per request).
 dbEvents.setMaxListeners(50)
 
@@ -43,10 +46,32 @@ export default fp(
     let closing = false
     let retryMs = 1000
 
+    const waitingToRetry = new Set<string>()
+
+    /**
+     * Invalidates `table` (or EVERY_TABLE), trying again until it works: until then the cache serves old data, a
+     * permission that was taken away included. False when there is nothing left to do for the caller: the app is closing,
+     * or another call waits to try this table again, which covers this one's change too.
+     */
+    const invalidate = async (table: string): Promise<boolean> => {
+      for (let retryInMs = INVALIDATE_RETRY_MS.first; ; retryInMs = Math.min(retryInMs * 2, INVALIDATE_RETRY_MS.longest)) {
+        if (closing || waitingToRetry.has(table)) return false
+        try {
+          await (table === EVERY_TABLE ? cache.invalidateAll() : cache.invalidate(table))
+          return true
+        } catch (err) {
+          log.error({ err, table, retryInMs }, "cache invalidation failed")
+        }
+        if (waitingToRetry.has(table)) return false
+        waitingToRetry.add(table)
+        await new Promise<void>((resolve) => setTimeout(resolve, retryInMs).unref())
+        waitingToRetry.delete(table)
+      }
+    }
+
     const onChange = async (table: string) => {
       log.debug({ table }, "db change")
-      await cache.invalidate(table).catch((err) => log.error({ err, table }, "cache invalidation failed"))
-      dbEvents.emit("change", table)
+      if (await invalidate(table)) dbEvents.emit("change", table)
     }
 
     const connect = async (isReconnect: boolean) => {
@@ -58,7 +83,9 @@ export default fp(
       })
       next.on("error", (err) => {
         log.error({ err }, "lost connection")
-        scheduleReconnect()
+        // Only for the connection in use, and once: a dropped one can send several errors, and one that drops while it
+        // connects makes connect() fail, whose caller reconnects. Two reconnects would leave two listeners.
+        if (next === client) scheduleReconnect()
       })
       try {
         await next.connect()
@@ -73,8 +100,7 @@ export default fp(
       log.info({ channels: [...channels] }, "listening for db changes")
       if (isReconnect) {
         // Changes made while disconnected were missed: drop the whole cache, then tell the listeners.
-        await cache.invalidateAll().catch((err) => log.error({ err }, "cache reset failed"))
-        dbEvents.emit("reconnect")
+        if (await invalidate(EVERY_TABLE)) dbEvents.emit("reconnect")
       }
     }
 

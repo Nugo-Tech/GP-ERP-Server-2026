@@ -7,12 +7,12 @@ import type { Actor } from "#security/auth.plugin.js"
 import type { CreateCustomerBody, ListCustomersQuery, UpdateCustomerBody } from "./customers.schema.js"
 import { birthdays, customerRow } from "./customers.schema.js"
 
-const details = { salesPerson: { select: { id: true, name: true } } } satisfies Prisma.CustomerInclude
+const customerInclude = { salesPerson: { select: { id: true, name: true } } } satisfies Prisma.CustomerInclude
 
-type Saved = Prisma.CustomerGetPayload<{ include: typeof details }>
+type CustomerWithSalesPerson = Prisma.CustomerGetPayload<{ include: typeof customerInclude }>
 
 /** A saved customer as the API sends it: Prisma can't type what a JSON column holds. */
-const toCustomer = (row: Saved) => ({ ...row, birthdays: birthdays.parse(row.birthdays) })
+const toCustomer = (customer: CustomerWithSalesPerson) => ({ ...customer, birthdays: birthdays.parse(customer.birthdays) })
 
 // city and district are exact matches, so they use the Customer_city_idx and Customer_district_idx indexes.
 export function listCustomers({ q, city, district, includeDeleted, ...page }: ListCustomersQuery) {
@@ -30,7 +30,7 @@ export function listCustomers({ q, city, district, includeDeleted, ...page }: Li
   }
   return paginate(
     page,
-    async (args) => (await db.customer.findMany({ where, include: details, orderBy: { name: "asc" }, ...args })).map(toCustomer),
+    async (args) => (await db.customer.findMany({ where, include: customerInclude, orderBy: { name: "asc" }, ...args })).map(toCustomer),
     () => db.customer.count({ where }),
   )
 }
@@ -51,7 +51,7 @@ export function listCustomersByIds(ids: string[]) {
 }
 
 export async function getCustomer(id: string) {
-  const customer = await db.customer.findUnique({ where: { id }, include: details })
+  const customer = await db.customer.findUnique({ where: { id }, include: customerInclude })
   if (!customer) throw new NotFoundError("Customer", id)
   return toCustomer(customer)
 }
@@ -59,22 +59,28 @@ export async function getCustomer(id: string) {
 /** Who can be picked as a customer's sales person (Admin → Dropdowns). */
 export const listSalesPersons = () => dropdownUsers("SALES_PERSON")
 
-export async function createCustomer(data: CreateCustomerBody, actor: Actor) {
-  if (data.salesPersonId) await assertSalesPerson(data.salesPersonId)
-  return toCustomer(await db.customer.create({ data: { ...data, createdBy: actor.id }, include: details }))
+export async function createCustomer(body: CreateCustomerBody, actor: Actor) {
+  if (body.salesPersonId) await assertSalesPerson(body.salesPersonId)
+  const customer = await db.customer.create({ data: { ...body, createdBy: actor.id }, include: customerInclude })
+  return toCustomer(customer)
 }
 
 // Unknown id → Prisma P2025 → 404 (platform/http/error-handler.plugin.ts).
-export async function updateCustomer(id: string, data: UpdateCustomerBody, actor: Actor) {
+export async function updateCustomer(id: string, body: UpdateCustomerBody, actor: Actor) {
   // A sales person who left the list may stay on their customers; only a new one must be on it.
-  if (data.salesPersonId) {
-    const before = await db.customer.findUnique({ where: { id }, select: { salesPersonId: true } })
-    if (before && before.salesPersonId !== data.salesPersonId) await assertSalesPerson(data.salesPersonId)
+  if (body.salesPersonId) {
+    const existingCustomer = await db.customer.findUnique({ where: { id }, select: { salesPersonId: true } })
+    if (existingCustomer && existingCustomer.salesPersonId !== body.salesPersonId) await assertSalesPerson(body.salesPersonId)
   }
-  return toCustomer(await db.customer.update({ where: { id }, data: { ...data, modifiedBy: actor.id, modifiedAt: new Date() }, include: details }))
+  const customer = await db.customer.update({
+    where: { id },
+    data: { ...body, modifiedBy: actor.id, modifiedAt: new Date() },
+    include: customerInclude,
+  })
+  return toCustomer(customer)
 }
 
-/** Customers are never deleted: they're deactivated, so their history stays. `PATCH { isDeleted: false }` restores one. */
+/** A soft delete, so the customer's history stays. `PATCH { isDeleted: false }` restores it. */
 export async function deleteCustomer(id: string, actor: Actor) {
   await updateCustomer(id, { isDeleted: true }, actor)
 }

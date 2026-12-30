@@ -35,51 +35,35 @@ const routes: FastifyPluginAsyncZod = async (app) => {
   const send = (event: string, data: unknown, permission: PermissionKey) =>
     streams.broadcast(event, data, (stream) => permissions.get(stream)?.has(permission) ?? false)
 
-  const stopStock = await watchStockChanges({
-    onChange: (level) => send("stock", z.encode(stockLevel, level), "PRODUCTS.VIEW"),
-    // Sent after the database connection comes back, when every watcher may have missed changes, not only stock's.
-    onMissed: () => streams.broadcast("resync", {}),
-  })
-  const stopInvoices = await watchInvoiceChanges((id) => send("invoice", { id }, "INVOICES.VIEW"))
-  const stopQuotations = await watchQuotationChanges((id) => send("quotation", { id }, "QUOTATIONS.VIEW"))
-  const stopDeliveryNotes = await watchDeliveryNoteChanges((id) => send("deliveryNote", { id }, "DELIVERY_NOTES.VIEW"))
-  const stopCreditNotes = await watchCreditNoteChanges((id) => send("creditNote", { id }, "CREDIT_NOTES.VIEW"))
-  const stopInternalRequisitions = await watchInternalRequisitionChanges((id) => send("internalRequisition", { id }, "INTERNAL_REQUISITIONS.VIEW"))
-  const stopPurchaseOrders = await watchPurchaseOrderChanges((id) => send("purchaseOrder", { id }, "PURCHASE_ORDERS.VIEW"))
-  const stopGoodsReceivedNotes = await watchGoodsReceivedNoteChanges((id) => send("goodsReceivedNote", { id }, "GOODS_RECEIVED_NOTES.VIEW"))
-  const stopStockTransfers = await watchStockTransferChanges((id) => send("stockTransfer", { id }, "STOCK_TRANSFERS.VIEW"))
-  const stopRepairReceivedNotes = await watchRepairReceivedNoteChanges((id) => send("repairReceivedNote", { id }, "REPAIR_RECEIVED_NOTES.VIEW"))
-  const stopRepairs = await watchRepairChanges((id) => send("repair", { id }, "REPAIRS.VIEW"))
-  const stopRepairQuotations = await watchRepairQuotationChanges((id) => send("repairQuotation", { id }, "REPAIR_QUOTATIONS.VIEW"))
-  const stopRepairInvoices = await watchRepairInvoiceChanges((id) => send("repairInvoice", { id }, "REPAIR_INVOICES.VIEW"))
-  const stopTroubleshoots = await watchTroubleshootChanges((id) => send("troubleshoot", { id }, "TROUBLESHOOTS.VIEW"))
-  const stopWarrantyQuotations = await watchWarrantyQuotationChanges((id) => send("warrantyQuotation", { id }, "WARRANTY_QUOTATIONS.VIEW"))
-  const stopWarrantyInvoices = await watchWarrantyInvoiceChanges((id) => send("warrantyInvoice", { id }, "WARRANTY_INVOICES.VIEW"))
-  const stopCustomers = await watchCustomerChanges((id) => send("customer", { id }, "CUSTOMERS.VIEW"))
-  const stopSuppliers = await watchSupplierChanges((id) => send("supplier", { id }, "SUPPLIERS.VIEW"))
-  const stopProducts = await watchProductChanges((id) => send("product", { id }, "PRODUCTS.VIEW"))
+  const stopWatching = [
+    await watchStockChanges({
+      onChange: (level) => send("stock", z.encode(stockLevel, level), "PRODUCTS.VIEW"),
+      // Sent after the database connection comes back, when every watcher may have missed changes, not only stock's.
+      onMissed: () => streams.broadcast("resync", {}),
+    }),
+    await watchInvoiceChanges((id) => send("invoice", { id }, "INVOICES.VIEW")),
+    await watchQuotationChanges((id) => send("quotation", { id }, "QUOTATIONS.VIEW")),
+    await watchDeliveryNoteChanges((id) => send("deliveryNote", { id }, "DELIVERY_NOTES.VIEW")),
+    await watchCreditNoteChanges((id) => send("creditNote", { id }, "CREDIT_NOTES.VIEW")),
+    await watchInternalRequisitionChanges((id) => send("internalRequisition", { id }, "INTERNAL_REQUISITIONS.VIEW")),
+    await watchPurchaseOrderChanges((id) => send("purchaseOrder", { id }, "PURCHASE_ORDERS.VIEW")),
+    await watchGoodsReceivedNoteChanges((id) => send("goodsReceivedNote", { id }, "GOODS_RECEIVED_NOTES.VIEW")),
+    await watchStockTransferChanges((id) => send("stockTransfer", { id }, "STOCK_TRANSFERS.VIEW")),
+    await watchRepairReceivedNoteChanges((id) => send("repairReceivedNote", { id }, "REPAIR_RECEIVED_NOTES.VIEW")),
+    await watchRepairChanges((id) => send("repair", { id }, "REPAIRS.VIEW")),
+    await watchRepairQuotationChanges((id) => send("repairQuotation", { id }, "REPAIR_QUOTATIONS.VIEW")),
+    await watchRepairInvoiceChanges((id) => send("repairInvoice", { id }, "REPAIR_INVOICES.VIEW")),
+    await watchTroubleshootChanges((id) => send("troubleshoot", { id }, "TROUBLESHOOTS.VIEW")),
+    await watchWarrantyQuotationChanges((id) => send("warrantyQuotation", { id }, "WARRANTY_QUOTATIONS.VIEW")),
+    await watchWarrantyInvoiceChanges((id) => send("warrantyInvoice", { id }, "WARRANTY_INVOICES.VIEW")),
+    await watchCustomerChanges((id) => send("customer", { id }, "CUSTOMERS.VIEW")),
+    await watchSupplierChanges((id) => send("supplier", { id }, "SUPPLIERS.VIEW")),
+    await watchProductChanges((id) => send("product", { id }, "PRODUCTS.VIEW")),
+  ]
   // Before the server waits for open requests to finish, which a stream never does on its own.
   app.addHook("preClose", async () => streams.closeAll())
   app.addHook("onClose", async () => {
-    stopStock()
-    stopInvoices()
-    stopQuotations()
-    stopProducts()
-    stopSuppliers()
-    stopCustomers()
-    stopGoodsReceivedNotes()
-    stopStockTransfers()
-    stopRepairReceivedNotes()
-    stopRepairs()
-    stopRepairQuotations()
-    stopRepairInvoices()
-    stopTroubleshoots()
-    stopWarrantyQuotations()
-    stopWarrantyInvoices()
-    stopPurchaseOrders()
-    stopInternalRequisitions()
-    stopDeliveryNotes()
-    stopCreditNotes()
+    for (const stop of stopWatching) stop()
   })
 
   app.get(

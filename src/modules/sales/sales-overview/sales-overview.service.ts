@@ -38,46 +38,21 @@ const summaryInclude = {
   invoices: { where: { isDeleted: false }, orderBy: { id: "desc" }, include: invoiceInclude },
 } satisfies Prisma.SalesOrderInclude
 
-const lines = { where: { isDeleted: false }, orderBy: { lineNo: "asc" }, include: { product: { select: { sku: true } } } } as const
+const linesInclude = { where: { isDeleted: false }, orderBy: { lineNo: "asc" }, include: { product: { select: { sku: true } } } } as const
 
 const detailInclude = {
-  quotation: { include: { ...quotationInclude, items: lines } },
-  invoices: { ...summaryInclude.invoices, include: { ...invoiceInclude, items: lines } },
+  quotation: { include: { ...quotationInclude, items: linesInclude } },
+  invoices: { ...summaryInclude.invoices, include: { ...invoiceInclude, items: linesInclude } },
 } satisfies Prisma.SalesOrderInclude
 
-type SummaryRow = Prisma.SalesOrderGetPayload<{ include: typeof summaryInclude }>
-type DetailRow = Prisma.SalesOrderGetPayload<{ include: typeof detailInclude }>
-
-export async function listSalesOrders({ q, sort, show, branch, ...page }: ListSalesOrdersQuery) {
-  const { timezone } = await getSettings()
-  const filter = { search: parseOrderSearch(q), sort, show, branchId: branch, timezone }
-  return paginate(
-    page,
-    async (args) => {
-      const ids = await findSalesOrderIds(filter, args)
-      const orders = await db.salesOrder.findMany({ where: { id: { in: ids } }, include: summaryInclude })
-      const byId = new Map(orders.map((order) => [order.id, order]))
-      // In the page's order, which findMany doesn't keep.
-      return ids.flatMap((id) => {
-        const order = byId.get(id)
-        return order ? [toSummary(order)] : []
-      })
-    },
-    () => countSalesOrders(filter),
-  )
-}
-
-export async function getSalesOrder(id: number) {
-  const order = await db.salesOrder.findUnique({ where: { id }, include: detailInclude })
-  if (!order || order.isDeleted || order.quotation?.isDeleted) throw new NotFoundError("Sales order", String(id))
-  return toDetail(order)
-}
+type OrderWithDocuments = Prisma.SalesOrderGetPayload<{ include: typeof summaryInclude }>
+type OrderWithLines = Prisma.SalesOrderGetPayload<{ include: typeof detailInclude }>
 
 /**
  * The documents an order is made of, and the one that speaks for it now: the live invoice, else the quotation, else
  * (a cancelled direct invoice) the last invoice. Every order has a quotation or an invoice.
  */
-function documentsOf<Q extends SummaryRow["quotation"], I extends SummaryRow["invoices"][number]>(order: {
+function documentsOf<Q extends OrderWithDocuments["quotation"], I extends OrderWithDocuments["invoices"][number]>(order: {
   id: number
   quotation: Q
   invoices: I[]
@@ -89,7 +64,11 @@ function documentsOf<Q extends SummaryRow["quotation"], I extends SummaryRow["in
   return { quotation: order.quotation, invoice, liveInvoice, leading, deliveryNote: liveDeliveryNote(invoice) }
 }
 
-function toSummary(order: SummaryRow) {
+/** What approved credit notes take off the order's sales, as in the reports. */
+const creditedOn = (notes: OrderWithDocuments["invoices"][number]["creditNotes"]) =>
+  Prisma.Decimal.sum(0, ...notes.filter((note) => note.status === "approved").map((note) => note.grandTotal))
+
+function toSummary(order: OrderWithDocuments) {
   const { quotation, invoice, liveInvoice, leading, deliveryNote } = documentsOf(order)
   // A sales order's quotation is always a sale's; an imported old order's invoice may be a service or warranty one.
   const type = invoice?.type ?? "sales"
@@ -114,11 +93,7 @@ function toSummary(order: SummaryRow) {
   }
 }
 
-/** What approved credit notes take off the order's sales, as in the reports. */
-const creditedOn = (notes: SummaryRow["invoices"][number]["creditNotes"]) =>
-  Prisma.Decimal.sum(0, ...notes.filter((note) => note.status === "approved").map((note) => note.grandTotal))
-
-function toDetail(order: DetailRow) {
+function toDetail(order: OrderWithLines) {
   const { leading, deliveryNote } = documentsOf(order)
   return {
     ...toSummary(order),
@@ -136,4 +111,29 @@ function toDetail(order: DetailRow) {
     linesFrom: leading === order.quotation ? ("quotation" as const) : ("invoice" as const),
     totals: { ...leading, serviceCharge: "serviceCharge" in leading ? leading.serviceCharge : null },
   }
+}
+
+export async function listSalesOrders({ q, sort, show, branch, ...page }: ListSalesOrdersQuery) {
+  const { timezone } = await getSettings()
+  const filter = { search: parseOrderSearch(q), sort, show, branchId: branch, timezone }
+  return paginate(
+    page,
+    async (args) => {
+      const ids = await findSalesOrderIds(filter, args)
+      const orders = await db.salesOrder.findMany({ where: { id: { in: ids } }, include: summaryInclude })
+      const ordersById = new Map(orders.map((order) => [order.id, order]))
+      // In the page's order, which findMany doesn't keep.
+      return ids.flatMap((id) => {
+        const order = ordersById.get(id)
+        return order ? [toSummary(order)] : []
+      })
+    },
+    () => countSalesOrders(filter),
+  )
+}
+
+export async function getSalesOrder(id: number) {
+  const order = await db.salesOrder.findUnique({ where: { id }, include: detailInclude })
+  if (!order || order.isDeleted || order.quotation?.isDeleted) throw new NotFoundError("Sales order", String(id))
+  return toDetail(order)
 }

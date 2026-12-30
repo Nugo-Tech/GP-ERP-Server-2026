@@ -1,4 +1,5 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest"
+import { randomUUID } from "node:crypto"
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest"
 import type { App } from "#app.js"
 import { db } from "#core/db.js"
 import { cleanupTestUsers, keepApprovalRule, mainWarehouseId, putStockInMain, signIn, startApp, waitForChange, type TestUser } from "#test/helpers.js"
@@ -380,6 +381,137 @@ describe("products", () => {
         expect(res.statusCode).toBe(403)
         await decide(asked.json().adjustment.id, "cancel", user)
       })
+    })
+  })
+
+  describe.each([
+    { approval: "off", isRequired: false },
+    { approval: "on", isRequired: true },
+  ])("a stock adjustment sent again with approval $approval", ({ approval, isRequired }) => {
+    let productId: string
+
+    const send = async (quantity: number, key?: string, who = user) =>
+      app.inject({
+        method: "POST",
+        url: `/api/v1/products/${productId}/stock-adjustments`,
+        headers: { cookie: who.cookie, ...(key && { "idempotency-key": key }) },
+        payload: { warehouseId: await mainWarehouseId(), quantity, reason: "Count" },
+      })
+    const stock = async () => (await db.product.findUniqueOrThrow({ where: { id: productId } })).stockAvailable.toNumber()
+    const savedAdjustments = () => db.stockAdjustment.count({ where: { productId } })
+    /** The stock of 10 after adjustments of 1 each: pending ones move nothing. */
+    const afterAdding = (count: number) => (isRequired ? 10 : 10 + count)
+
+    beforeEach(async () => {
+      await setAdjustmentApproval(isRequired)
+      const data = { sku: `TEST-RK-${approval}-${randomUUID()}`, title: "Retried item", categoryId, price: 1, cost: 1, warrantyMonths: 0, trackingType: "quantity" as const }
+      productId = (await db.product.create({ data })).id
+      await putStockInMain(productId, 10)
+    })
+
+    afterAll(() => setAdjustmentApproval(false))
+
+    it("is saved once per key, one after the other", async () => {
+      const key = randomUUID()
+      const first = await send(1, key)
+      const again = await send(1, key.toUpperCase())
+      expect([first.statusCode, again.statusCode]).toEqual([200, 200])
+      expect(again.json()).toEqual(first.json())
+      expect(await savedAdjustments()).toBe(1)
+      expect(await stock()).toBe(afterAdding(1))
+      expect(await db.stockMovement.count({ where: { productId } })).toBe(isRequired ? 0 : 1)
+    })
+
+    it("is saved once per key, at the same moment", async () => {
+      const key = randomUUID()
+      const sent = await Promise.all([send(1, key), send(1, key), send(1, key)])
+      expect(sent.map((res) => res.statusCode)).toEqual([200, 200, 200])
+      expect(new Set(sent.map((res) => res.json().adjustment.id)).size).toBe(1)
+      expect(await savedAdjustments()).toBe(1)
+      expect(await stock()).toBe(afterAdding(1))
+    })
+
+    it("is saved again with another key, or without one", async () => {
+      await send(1, randomUUID())
+      await send(1, randomUUID())
+      await send(1)
+      await send(1)
+      expect(await savedAdjustments()).toBe(4)
+      expect(await stock()).toBe(afterAdding(4))
+    })
+
+    it("returns the first one even when the stock left would refuse it now", async () => {
+      const key = randomUUID()
+      const first = await send(-8, key)
+      expect(first.statusCode).toBe(200)
+      await putStockInMain(productId, 2)
+      expect((await send(-8, randomUUID())).json().error.code).toBe("NOT_ENOUGH_STOCK")
+      const again = await send(-8, key)
+      expect(again.statusCode).toBe(200)
+      expect(again.json().adjustment).toEqual(first.json().adjustment)
+      expect(await stock()).toBe(2)
+    })
+
+    it("can be sent with the same key after it was refused", async () => {
+      const key = randomUUID()
+      expect((await send(-11, key)).statusCode).toBe(409)
+      await putStockInMain(productId, 11)
+      expect((await send(-11, key)).statusCode).toBe(200)
+      expect(await savedAdjustments()).toBe(1)
+    })
+
+    it("shows another user's adjustment only to those who may see it, and saves nothing", async () => {
+      const key = randomUUID()
+      const first = await send(1, key)
+      const adjuster = await signIn(app, ["PRODUCTS.ADJUST_STOCK"])
+      const hidden = await send(1, key, adjuster)
+      expect(hidden.statusCode).toBe(404)
+      expect(hidden.body).not.toContain("Count")
+      const viewer = await signIn(app, ["PRODUCTS.ADJUST_STOCK", "STOCK_ADJUSTMENTS.VIEW"])
+      expect((await send(1, key, viewer)).json().adjustment).toEqual(first.json().adjustment)
+      expect(await savedAdjustments()).toBe(1)
+      expect(await stock()).toBe(afterAdding(1))
+    })
+
+    it("needs a UUID as its key", async () => {
+      expect((await send(1, "again")).statusCode).toBe(400)
+      expect(await savedAdjustments()).toBe(0)
+    })
+  })
+
+  describe("restoring a product", () => {
+    let productId: string
+    let deletedCategoryId: string
+    const update = (payload: object) => app.inject({ method: "PATCH", url: `/api/v1/products/${productId}`, headers: { cookie: user.cookie }, payload })
+
+    beforeEach(async () => {
+      deletedCategoryId = (await db.category.create({ data: { name: `TEST-gone-${randomUUID()}`, isDeleted: true } })).id
+      const data = { sku: `TEST-RS-${randomUUID()}`, title: "Deleted item", price: 1, cost: 1, warrantyMonths: 0, trackingType: "quantity" as const, isDeleted: true }
+      productId = (await db.product.create({ data: { ...data, categoryId: deletedCategoryId } })).id
+    })
+
+    it("is refused while its category is deleted, naming the category", async () => {
+      const { name } = await db.category.findUniqueOrThrow({ where: { id: deletedCategoryId } })
+      const res = await update({ isDeleted: false })
+      expect(res.statusCode).toBe(409)
+      expect(res.json().error).toMatchObject({ code: "PRODUCT_CATEGORY_DELETED", message: expect.stringContaining(name) })
+      expect((await db.product.findUniqueOrThrow({ where: { id: productId } })).isDeleted).toBe(true)
+    })
+
+    it("works with an active category in the same request, but not with a deleted one", async () => {
+      expect((await update({ isDeleted: false, categoryId: deletedCategoryId })).statusCode).toBe(400)
+      const res = await update({ isDeleted: false, categoryId })
+      expect(res.statusCode).toBe(200)
+      expect(res.json()).toMatchObject({ isDeleted: false, categoryId })
+    })
+
+    it("works once its category is restored", async () => {
+      await db.category.update({ where: { id: deletedCategoryId }, data: { isDeleted: false } })
+      expect((await update({ isDeleted: false })).json().isDeleted).toBe(false)
+    })
+
+    it("leaves other edits of the deleted product possible", async () => {
+      expect((await update({ title: "Renamed" })).json()).toMatchObject({ title: "Renamed", isDeleted: true })
     })
   })
 

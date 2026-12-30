@@ -26,7 +26,7 @@ export async function watchWarrantyQuotationChanges(onChange: (id: number) => vo
   }
 }
 
-/** The trigger's payload (the invoice's id as text), or null if it isn't one. */
+/** The trigger's payload (the quotation's id as text), or null if it isn't one. */
 export function parseWarrantyQuotationChange(payload: string): number | null {
   if (!/^[1-9]\d*$/.test(payload)) return null
   const id = Number(payload)

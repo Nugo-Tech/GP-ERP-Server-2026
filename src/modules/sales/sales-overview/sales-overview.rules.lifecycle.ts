@@ -1,4 +1,5 @@
 import type { DeliveryNoteStatus, InvoiceStatus, QuotationStatus, SalesDocumentType } from "#generated/prisma/client.js"
+import { cancelledInvoiceStatuses } from "#modules/sales/invoices/invoices.rules.js"
 
 // How far a sales order has got, worked out from its documents on every read (nothing about it is stored):
 //   quotation → confirmed (payment or credit) → invoiceDraft → invoicePrepared → invoiced → verified → issued → delivered
@@ -33,6 +34,31 @@ export const SALES_STAGES = [
 ] as const
 export type SalesStage = (typeof SALES_STAGES)[number]
 
+// The step each stage has reached, and whether the order stopped there.
+const REACHED: Record<SalesStage, { step: SalesStepKey; stopped: boolean }> = {
+  quotationCreated: { step: "quotation", stopped: false },
+  paymentConfirmed: { step: "confirmed", stopped: false },
+  creditConfirmed: { step: "confirmed", stopped: false },
+  quotationCancelled: { step: "quotation", stopped: true },
+  quotationExpired: { step: "quotation", stopped: false }, // only a mark: it can still be confirmed
+  cancelledAfterPayment: { step: "confirmed", stopped: true },
+  cancelledAfterCredit: { step: "confirmed", stopped: true },
+  invoiceCancelled: { step: "confirmed", stopped: false },
+  invoiceNotLinked: { step: "invoiced", stopped: false },
+  invoiceDraft: { step: "invoiceDraft", stopped: false },
+  cancelledAtDraft: { step: "invoiceDraft", stopped: true },
+  invoicePrepared: { step: "invoicePrepared", stopped: false },
+  cancelledAtPrepared: { step: "invoicePrepared", stopped: true },
+  invoiced: { step: "invoiced", stopped: false },
+  cancelledAfterInvoiced: { step: "invoiced", stopped: true },
+  deliveryNoteCancelled: { step: "invoiced", stopped: false },
+  deliveryVerified: { step: "verified", stopped: false },
+  deliveryIssued: { step: "issued", stopped: false },
+  delivered: { step: "delivered", stopped: false },
+}
+
+const FINISHED_QUOTATION_STATUSES: readonly QuotationStatus[] = ["invoiceCreated", "cancelledAfterFinalized"]
+
 /** done: passed. current: the step the order is at. stopped: the step it was cancelled at. pending: not reached. */
 export type StepState = "done" | "current" | "stopped" | "pending"
 
@@ -42,8 +68,6 @@ export interface SalesStep {
   at: Date | null // when it was reached, where a document records it
   by: string | null // who did it, where a document records it
 }
-
-const person = (user: { name: string } | null | undefined) => user?.name ?? null
 
 // The parts of an order's documents the lifecycle reads; Prisma rows with these includes fit as they are.
 export interface LifecycleQuotation {
@@ -82,8 +106,7 @@ export interface LifecycleOrder<I extends LifecycleInvoice = LifecycleInvoice> {
   invoices: I[] // every invoice of the order, cancelled ones included
 }
 
-export const isCancelledInvoice = (status: InvoiceStatus) =>
-  status === "cancelled" || status === "cancelledAfterPrepared" || status === "cancelledAfterFinalized"
+export const isCancelledInvoice = (status: InvoiceStatus) => cancelledInvoiceStatuses.includes(status)
 
 /**
  * The invoice an order shows: the one that isn't cancelled (at most one, index "Invoice_salesOrderId_live_key"), else
@@ -105,7 +128,7 @@ export function salesStage(order: LifecycleOrder): SalesStage {
   // A cancelled invoice never changes its quotation, which stays invoiceCreated (or is cancelled after it): the
   // invoice says where the order stopped. Before these rules, cancelling one reopened the quotation (invoiceCancelled).
   const quotation = order.quotation
-  if (!quotation || (invoice && QUOTATION_FINISHED.includes(quotation.status))) return cancelledInvoiceStage(invoice?.status)
+  if (!quotation || (invoice && FINISHED_QUOTATION_STATUSES.includes(quotation.status))) return cancelledInvoiceStage(invoice?.status)
   switch (quotation.status) {
     case "active":
       return "quotationCreated"
@@ -127,8 +150,6 @@ export function salesStage(order: LifecycleOrder): SalesStage {
   }
 }
 
-const QUOTATION_FINISHED: readonly QuotationStatus[] = ["invoiceCreated", "cancelledAfterFinalized"]
-
 function liveInvoiceStage(invoice: LifecycleInvoice): SalesStage {
   if (invoice.status === "draft") return "invoiceDraft"
   if (invoice.status === "prepared") return "invoicePrepared"
@@ -144,29 +165,6 @@ function cancelledInvoiceStage(status: InvoiceStatus | undefined): SalesStage {
   if (status === "cancelled") return "cancelledAtDraft"
   if (status === "cancelledAfterPrepared") return "cancelledAtPrepared"
   return "cancelledAfterInvoiced"
-}
-
-// The step each stage has reached, and whether the order stopped there.
-const REACHED: Record<SalesStage, { step: SalesStepKey; stopped: boolean }> = {
-  quotationCreated: { step: "quotation", stopped: false },
-  paymentConfirmed: { step: "confirmed", stopped: false },
-  creditConfirmed: { step: "confirmed", stopped: false },
-  quotationCancelled: { step: "quotation", stopped: true },
-  quotationExpired: { step: "quotation", stopped: false }, // only a mark: it can still be confirmed
-  cancelledAfterPayment: { step: "confirmed", stopped: true },
-  cancelledAfterCredit: { step: "confirmed", stopped: true },
-  invoiceCancelled: { step: "confirmed", stopped: false },
-  invoiceNotLinked: { step: "invoiced", stopped: false },
-  invoiceDraft: { step: "invoiceDraft", stopped: false },
-  cancelledAtDraft: { step: "invoiceDraft", stopped: true },
-  invoicePrepared: { step: "invoicePrepared", stopped: false },
-  cancelledAtPrepared: { step: "invoicePrepared", stopped: true },
-  invoiced: { step: "invoiced", stopped: false },
-  cancelledAfterInvoiced: { step: "invoiced", stopped: true },
-  deliveryNoteCancelled: { step: "invoiced", stopped: false },
-  deliveryVerified: { step: "verified", stopped: false },
-  deliveryIssued: { step: "issued", stopped: false },
-  delivered: { step: "delivered", stopped: false },
 }
 
 /** The steps this order goes through, each with its state, and when and by whom it was reached where that's known. */
@@ -212,3 +210,5 @@ export function stepStates<K extends string>(keys: readonly K[], reached: K, sto
     state: index > reachedIndex ? "pending" : index < reachedIndex || finished ? "done" : stopped ? "stopped" : "current",
   }))
 }
+
+const person = (user: { name: string } | null | undefined) => user?.name ?? null

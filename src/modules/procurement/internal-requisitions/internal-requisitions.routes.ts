@@ -32,7 +32,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
     "/",
     {
       schema: { querystring: listInternalRequisitionsQuery, response: { 200: internalRequisitionPage } },
-      config: { permission: "INTERNAL_REQUISITIONS.VIEW", cache: ["InternalRequisition", "Supplier", "User"] },
+      config: { permission: "INTERNAL_REQUISITIONS.VIEW", cache: ["InternalRequisition", "GoodsReceivedNote", "Supplier", "User"] },
     },
     (req) => listInternalRequisitions(req.query),
   )
@@ -54,7 +54,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
       schema: { params: internalRequisitionIdParams, response: { 200: internalRequisition } },
       config: {
         permission: "INTERNAL_REQUISITIONS.VIEW",
-        cache: ["InternalRequisition", "InternalRequisitionItem", "PurchaseOrder", "Supplier", "Product", "User", "Approval"],
+        cache: ["InternalRequisition", "InternalRequisitionItem", "PurchaseOrder", "GoodsReceivedNote", "Supplier", "Product", "User", "Approval"],
       },
     },
     (req) => getInternalRequisition(req.params.id),

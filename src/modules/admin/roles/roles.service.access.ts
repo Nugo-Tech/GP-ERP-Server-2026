@@ -51,9 +51,13 @@ export function loadRoleNodes(): Promise<RoleNode[]> {
   return db.role.findMany({ select: { id: true, parentRoleId: true, isSystem: true } })
 }
 
+export async function loadManagedRoleIds(manager: Manager): Promise<Set<string>> {
+  return managedRoleIds(manager, await loadRoleNodes())
+}
+
 /**
  * Whether the manager may add `key` to a role they manage, or take it away: the Super Admin any permission; an admin
- * only one their own role has, and never a Super-Admin-only one (Settings, Dropdowns, Approvals).
+ * only one their own role has, and never a Super-Admin-only one (SUPER_ADMIN_ONLY_SCREENS).
  */
 export function canGrant(manager: Pick<Manager, "isSuperAdmin" | "permissions">, key: PermissionKey): boolean {
   return manager.isSuperAdmin || (!isSuperAdminOnly(key) && manager.permissions.includes(key))

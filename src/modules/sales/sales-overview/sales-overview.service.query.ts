@@ -25,28 +25,11 @@ const ORDER_BY: Record<SalesOrderSort, Prisma.Sql> = {
   deliveryNote: Prisma.sql`COALESCE(dn."issuedAt", dn."createdAt") DESC NULLS LAST, so."id" DESC`,
 }
 
-/** The ids of one page of orders, in display order. */
-export async function findSalesOrderIds(filter: SalesOrderFilter, page: { skip: number; take: number }) {
-  const rows = await db.$queryRaw<{ id: number }[]>`
-    SELECT so."id" ${from(filter.sort === "invoice" || filter.sort === "deliveryNote" || filter.show !== "all")}
-    ${where(filter)}
-    ORDER BY ${ORDER_BY[filter.sort]}
-    LIMIT ${page.take} OFFSET ${page.skip}`
-  return rows.map((row) => row.id)
-}
-
-export async function countSalesOrders(filter: SalesOrderFilter) {
-  const [row] = await db.$queryRaw<{ total: number }[]>`
-    SELECT COUNT(*)::int AS total ${from(filter.show !== "all")}
-    ${where(filter)}`
-  return row?.total ?? 0
-}
-
 // The order and its quotation, and when a sort or filter needs them, its current invoice and that invoice's latest
-// delivery note (a cancelled draft note can be followed by a new one). The current invoice is the live one, else the latest cancelled one: currentInvoice() in
-// sales-overview.rules.lifecycle.ts picks it the same way. Joining the invoice only when needed keeps the default list (newest
-// orders first) a plain walk down the primary key.
-function from(withInvoice: boolean) {
+// delivery note (a cancelled draft note can be followed by a new one). The current invoice is the live one, else the
+// latest cancelled one: currentInvoice() in sales-overview.rules.lifecycle.ts picks it the same way. Joining the invoice
+// only when needed keeps the default list (newest orders first) a plain walk down the primary key.
+function fromClause(withInvoice: boolean) {
   const invoiceJoin = withInvoice
     ? Prisma.sql`
       LEFT JOIN LATERAL (
@@ -70,7 +53,7 @@ function from(withInvoice: boolean) {
     ${invoiceJoin}`
 }
 
-function where({ search, show, branchId, timezone }: SalesOrderFilter) {
+function whereClause({ search, show, branchId, timezone }: SalesOrderFilter) {
   const conditions = [
     Prisma.sql`NOT so."isDeleted"`,
     // An order whose quotation is deleted is gone from the overview until the quotation is restored.
@@ -131,4 +114,21 @@ function matchingOrderIds({ text, days, amount }: OrderSearch, timezone: string)
     )
   }
   return Prisma.join(selects, " UNION ")
+}
+
+/** The ids of one page of orders, in display order. */
+export async function findSalesOrderIds(filter: SalesOrderFilter, page: { skip: number; take: number }) {
+  const rows = await db.$queryRaw<{ id: number }[]>`
+    SELECT so."id" ${fromClause(filter.sort === "invoice" || filter.sort === "deliveryNote" || filter.show !== "all")}
+    ${whereClause(filter)}
+    ORDER BY ${ORDER_BY[filter.sort]}
+    LIMIT ${page.take} OFFSET ${page.skip}`
+  return rows.map((row) => row.id)
+}
+
+export async function countSalesOrders(filter: SalesOrderFilter) {
+  const [row] = await db.$queryRaw<{ total: number }[]>`
+    SELECT COUNT(*)::int AS total ${fromClause(filter.show !== "all")}
+    ${whereClause(filter)}`
+  return row?.total ?? 0
 }

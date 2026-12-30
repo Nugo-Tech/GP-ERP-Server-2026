@@ -9,25 +9,6 @@ const branchId = z.number().int().positive().describe("Where the user works; the
 
 export const userIdParams = z.object({ id: userId })
 
-// Never includes the password hash (it isn't even loaded — see the global omit in platform/core/db.ts).
-export const user = z.object({
-  id: z.string(),
-  name: z.string(),
-  email: z.string(),
-  roleId: z.string(),
-  roleName: z.string(),
-  branchId: z.number().int(),
-  branchName: z.string(),
-  isDeleted: z.boolean(),
-  createdAt: z.date(),
-  createdBy: z.string(),
-  modifiedAt: z.date().nullable(),
-  modifiedBy: z.string().nullable(),
-  canManage: z.boolean().describe("Whether the signed-in user may edit this user (their role is below the caller's own role)"),
-})
-
-export const userList = z.array(user)
-
 export const listUsersQuery = z.object({
   includeDeleted: z.stringbool().default(false).describe("Include deleted users"),
 })
@@ -51,6 +32,25 @@ export const updateUserBody = z
     isDeleted: z.boolean().describe("true = deleted: can't sign in, hidden from lists by default"),
   })
   .partial()
+
+// Never includes the password hash (it isn't even loaded — see the global omit in platform/core/db.ts).
+export const user = z.object({
+  id: z.string(),
+  name: z.string(),
+  email: z.string(),
+  roleId: z.string(),
+  roleName: z.string(),
+  branchId: z.number().int(),
+  branchName: z.string(),
+  isDeleted: z.boolean(),
+  createdAt: z.date(),
+  createdBy: z.string(),
+  modifiedAt: z.date().nullable(),
+  modifiedBy: z.string().nullable(),
+  canManage: z.boolean().describe("Whether the signed-in user may edit this user (their role is below the caller's own role)"),
+})
+
+export const userList = z.array(user)
 
 export type ListUsersQuery = z.infer<typeof listUsersQuery>
 export type CreateUserBody = z.infer<typeof createUserBody>

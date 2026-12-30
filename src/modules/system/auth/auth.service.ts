@@ -10,11 +10,11 @@ const dummyHash = hashPassword("not-a-real-password")
 
 export async function login({ email, password }: LoginBody): Promise<{ sessionId: string; user: CurrentUser }> {
   const user = await db.user.findUnique({ where: { email }, omit: { passwordHash: false } })
-  const valid = await verifyPassword(password, user?.passwordHash ?? (await dummyHash))
-  const current = user && valid ? await getCurrentUser(user.id) : null
-  if (!current) throw new UnauthorizedError("Invalid email or password")
+  const isPasswordValid = await verifyPassword(password, user?.passwordHash ?? (await dummyHash))
+  const currentUser = user && isPasswordValid ? await getCurrentUser(user.id) : null
+  if (!currentUser) throw new UnauthorizedError("Invalid email or password")
 
-  return { sessionId: await sessions.create(current.id), user: current }
+  return { sessionId: await sessions.create(currentUser.id), user: currentUser }
 }
 
 export function logout(sessionId: string): Promise<void> {

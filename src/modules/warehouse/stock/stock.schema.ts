@@ -2,6 +2,28 @@ import { z } from "zod"
 import { bigintNumber, quantity } from "#http/fields.js"
 import { pageQuery, pageResult } from "#http/pagination.js"
 
+export const stockMovementKind = z.enum([
+  "received",
+  "committed",
+  "released",
+  "issued",
+  "returned",
+  "adjusted",
+  "imported",
+  "reserved",
+  "unreserved",
+  "reservedForInvoice",
+  "unreservedForInvoice",
+  "sent",
+  "transferReceived",
+  "receivedForInvoice",
+  "unissued",
+])
+
+export const listStockMovementsQuery = pageQuery.extend({
+  productId: z.string().regex(/^PROD\d{6,}$/, "Must be a product id like PROD000001"),
+})
+
 /** What is physically on the shelves of each warehouse holding some of the product, in warehouse id order. */
 export const stockOnHand = z
   .array(
@@ -27,8 +49,6 @@ export const stockLevel = z.object({
 
 export const stockLevels = z.array(stockLevel)
 
-export type StockLevel = z.infer<typeof stockLevel>
-
 export const stockProblems = z.array(
   z.object({
     productId: z.string(),
@@ -36,30 +56,6 @@ export const stockProblems = z.array(
     problem: z.string().describe("What doesn't add up, in words"),
   }),
 )
-
-export const stockMovementKind = z.enum([
-  "received",
-  "committed",
-  "released",
-  "issued",
-  "returned",
-  "adjusted",
-  "imported",
-  "reserved",
-  "unreserved",
-  "reservedForInvoice",
-  "unreservedForInvoice",
-  "sent",
-  "transferReceived",
-  "receivedForInvoice",
-  "unissued",
-])
-
-export const listStockMovementsQuery = pageQuery.extend({
-  productId: z.string().regex(/^PROD\d{6,}$/, "Must be a product id like PROD000001"),
-})
-
-export type ListStockMovementsQuery = z.infer<typeof listStockMovementsQuery>
 
 /** One change of a product's stock (docs/plans/warehouses.md §3: which figure each kind changes). */
 export const stockMovement = z.object({
@@ -79,3 +75,6 @@ export const stockMovement = z.object({
 })
 
 export const stockMovementPage = pageResult(stockMovement)
+
+export type ListStockMovementsQuery = z.infer<typeof listStockMovementsQuery>
+export type StockLevel = z.infer<typeof stockLevel>

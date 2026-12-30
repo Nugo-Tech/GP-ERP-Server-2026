@@ -155,8 +155,8 @@ test/                        helpers.ts · app.test.ts (wiring + access matrix)
 ## How things are done here
 
 **Read `.claude/skills/backend-code/SKILL.md` before writing or changing code.** It holds the principles (one
-source of truth per rule, module ownership, layers), the module and file layout, transactions, money, errors, tests
-and comments. Every file follows it.
+source of truth per rule, module ownership, layers), the order inside each kind of file, naming, transactions, money,
+errors, tests and comments, and how to refactor without changing behaviour. Every file follows it.
 
 - **New API:** follow `src/modules/master-data/customers/` and README → "Adding an API". Routes are discovered automatically; don't
   edit `app.ts`.
@@ -210,7 +210,7 @@ Report each item as done or not done. A feature isn't finished until all of them
   `actor.branchId` on create and never changed; a new document type does the same.
 - **Warehouses:** where stock physically is (`Warehouse`; `Main` and `Replacement` from the migration). Not tied to
   branches or users. Read with any session; `WAREHOUSES.*` (any admin may give them) for the Admin card and changes.
-  A warehouse holding stock or units, or one an open stock transfer goes from or to, can't be deleted. Nor can a
+  A warehouse holding stock, or one an open stock transfer goes from or to, can't be deleted. Nor can a
   product holding stock (on hand anywhere, or in transit): `409 PRODUCT_HAS_STOCK`, adjust it to 0 first.
 - **Quantities** are Decimals with up to 2 decimals, whole numbers unless the product is `soldInFractions`
   (`docs/database.md` → Quantities). Never compare or add them with JavaScript's operators.

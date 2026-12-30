@@ -13,11 +13,6 @@ export const STATUSES_FOR = {
   reopen: ["completed"],
 } as const satisfies Record<string, readonly RepairStatus[]>
 
-export type RepairAction = keyof typeof STATUSES_FOR
-
-/** Whether `action` is allowed on a repair in `status`. */
-export const allows = (action: RepairAction, status: RepairStatus) => (STATUSES_FOR[action] as readonly RepairStatus[]).includes(status)
-
 /** Still being worked on or waiting for its invoice: in a list's window however old (issued isn't). */
 export const OPEN_STATUSES: RepairStatus[] = ["inProgress", "completed"]
 
@@ -28,6 +23,11 @@ export const STATUS_WORDS: Record<RepairStatus, string> = {
   issued: "issued",
   cancelled: "cancelled",
 }
+
+export type RepairAction = keyof typeof STATUSES_FOR
+
+/** Whether `action` is allowed on a repair in `status`. */
+export const allows = (action: RepairAction, status: RepairStatus) => (STATUSES_FOR[action] as readonly RepairStatus[]).includes(status)
 
 /**
  * Whether saving `charge` makes a non-GP repair free: a guard (REPAIRS.NO_CHARGE, D27). Leaving a charge that is

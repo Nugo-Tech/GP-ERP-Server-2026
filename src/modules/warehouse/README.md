@@ -64,7 +64,7 @@
 
 ## Warehouses
 
-Read with any session; changes need `WAREHOUSES.*`. A warehouse holding stock or units, or one an open transfer uses,
+Read with any session; changes need `WAREHOUSES.*`. A warehouse holding stock, or one an open transfer uses,
 can't be deleted. Not tied to branches: the worker picks one wherever goods are handled.
 
 ## Creating a document twice

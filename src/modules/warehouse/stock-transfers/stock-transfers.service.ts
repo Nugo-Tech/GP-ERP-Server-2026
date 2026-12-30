@@ -1,33 +1,21 @@
-import { Prisma, type StockTransferStatus } from "#generated/prisma/client.js"
+import type { Prisma } from "#generated/prisma/client.js"
 import { db } from "#core/db.js"
 import { BadRequestError, NotFoundError } from "#http/errors.js"
 import { paginate, searchWords } from "#http/pagination.js"
 import { documentMadeWith } from "#http/requestKey.js"
-import { NO_QUANTITY, assertQuantityFits, sumQuantities } from "#money/quantities.js"
 import type { Actor } from "#security/auth.plugin.js"
 import { approveOnSave, listApprovals, recordApproval, savedStatus } from "#modules/admin/approvals/approvals.service.js"
 import { nextDocumentNumber } from "#modules/system/numbers/numbers.service.js"
-import {
-  lockProducts,
-  receiveForInvoice,
-  receiveTransfer,
-  reserve,
-  reserveForInvoice,
-  send,
-  unreserve,
-  unreserveForInvoice,
-  type StockChange,
-  type StockMovementSource,
-} from "#modules/warehouse/stock/stock.service.js"
+import { lockProducts, receiveForInvoice, receiveTransfer, send, type StockMovementSource } from "#modules/warehouse/stock/stock.service.js"
 import { pickedWarehouse } from "#modules/warehouse/warehouses/warehouses.service.js"
 import {
-  StockTransferInvoiceError,
   StockTransferNotCancellableError,
   StockTransferNotEditableError,
   StockTransferNotPendingError,
   StockTransferQuantityError,
   StockTransferStatusError,
 } from "./stock-transfers.errors.js"
+import { changesByProduct, holdingStatuses, reservationDifference } from "./stock-transfers.rules.js"
 import type {
   BatchBody,
   CreateStockTransferBody,
@@ -35,6 +23,7 @@ import type {
   StockTransferItemInput,
   UpdateStockTransferBody,
 } from "./stock-transfers.schema.js"
+import { assertLines, lockInvoicesAndProducts, lockLinesForInvoice, releaseLines, reserveLines } from "./stock-transfers.service.stock.js"
 
 // Stock transfers (docs/plans/warehouses.md §5.4): moving stock from one warehouse to another, like a purchase order
 // and its GRN. Making one reserves its lines in the source (the stock module's `reserve`), so they can't be sold or
@@ -47,10 +36,9 @@ import type {
 // as invoices and GRNs lock them). Transfers move quantities only: no serial numbers are sent or received
 // (docs/plans/serial-numbers.md §C).
 
-const SCREEN = "STOCK_TRANSFERS"
+type Tx = Prisma.TransactionClient
 
-// While a transfer is in one of these, its lines hold their stock: reserved until sent, in transit until received.
-const holdingStatuses: StockTransferStatus[] = ["pending", "approved", "inTransit"]
+const SCREEN = "STOCK_TRANSFERS"
 
 const person = { select: { id: true, name: true } } as const
 
@@ -78,6 +66,50 @@ const detailInclude = {
   receipts: { ...batchInclude, orderBy: { receiptNo: "asc" } },
   canceller: person,
 } satisfies Prisma.StockTransferInclude
+
+/** Locks the transfer row and returns it with its lines. */
+async function lockTransfer(tx: Tx, id: number) {
+  await tx.$executeRaw`SELECT 1 FROM "StockTransfer" WHERE id = ${id} FOR UPDATE`
+  const transfer = await tx.stockTransfer.findUnique({
+    where: { id },
+    include: {
+      items: {
+        where: { isDeleted: false },
+        orderBy: { lineNo: "asc" },
+        include: { product: { select: { sku: true } } },
+      },
+    },
+  })
+  if (!transfer || transfer.isDeleted) throw new NotFoundError("Stock transfer", String(id))
+  return transfer
+}
+
+type LockedTransfer = Awaited<ReturnType<typeof lockTransfer>>
+
+/** Locks a transfer to approve or reject it: pending only. */
+async function lockPendingTransfer(tx: Tx, id: number) {
+  const transfer = await lockTransfer(tx, id)
+  if (transfer.status !== "pending") throw new StockTransferNotPendingError(transfer.stockTransferNumber, transfer.status)
+  return transfer
+}
+
+/** Saves a transfer's lines, numbered in the order given. */
+async function createLines(tx: Tx, stockTransferId: number, items: readonly StockTransferItemInput[], actor: Actor) {
+  await tx.stockTransferItem.createMany({ data: items.map((item, index) => ({ ...item, lineNo: index + 1, stockTransferId, createdBy: actor.id })) })
+}
+
+/** Each sent or received line with the transfer's line it names (400 for a line of another transfer). */
+function pickLines(transfer: LockedTransfer, items: BatchBody["items"]) {
+  return items.map((item) => {
+    const line = transfer.items.find((transferLine) => transferLine.id === item.stockTransferItemId)
+    if (!line) throw new BadRequestError(`Line ${item.stockTransferItemId} isn't on ${transfer.stockTransferNumber}`)
+    return { line, item }
+  })
+}
+
+function sourceOf(transfer: { id: number; stockTransferNumber: string }, remarks: string): StockMovementSource {
+  return { stockTransferId: transfer.id, reference: transfer.stockTransferNumber, remarks }
+}
 
 export function listStockTransfers({ q, since, status, warehouseId, ...page }: ListStockTransfersQuery) {
   const where: Prisma.StockTransferWhereInput = {
@@ -110,14 +142,28 @@ export async function getStockTransfer(id: number) {
   return { ...transfer, approvals }
 }
 
+/**
+ * How much of an invoice's committed stock is on transfers (reserved until sent, in transit until received), per
+ * product. Cancelling the invoice releases only the rest; its delivery note can't be issued while any is.
+ */
+export async function invoiceStockOnTransfers(tx: Prisma.TransactionClient, invoiceId: number) {
+  const lines = await tx.stockTransferItem.findMany({
+    where: { invoiceId, isDeleted: false, stockTransfer: { status: { in: holdingStatuses } } },
+    select: { productId: true, quantity: true, receivedQuantity: true, stockTransfer: { select: { stockTransferNumber: true } } },
+  })
+  return lines
+    .map((line) => ({ productId: line.productId, quantity: line.quantity.sub(line.receivedQuantity), stockTransferNumber: line.stockTransfer.stockTransferNumber }))
+    .filter((line) => line.quantity.gt(0))
+}
+
 /** Saved as pending, or approved when transfers don't need approval; its lines are reserved in the source at once. */
 export async function createStockTransfer({ fromWarehouseId, toWarehouseId, remarks, items }: CreateStockTransferBody, actor: Actor, requestKey?: string) {
   const { id } = await db.$transaction(async (tx) => {
-    const made = await documentMadeWith(tx, "StockTransfer", requestKey)
-    if (made) return { id: made }
-    const from = await pickedWarehouse(tx, fromWarehouseId)
+    const existingTransferId = await documentMadeWith(tx, "StockTransfer", requestKey)
+    if (existingTransferId) return { id: existingTransferId }
+    await pickedWarehouse(tx, fromWarehouseId)
     await pickedWarehouse(tx, toWarehouseId)
-    await lockForLines(tx, items)
+    await lockInvoicesAndProducts(tx, items)
     await assertLines(tx, items, null)
     const status = await savedStatus(SCREEN, tx)
     const transfer = await tx.stockTransfer.create({
@@ -132,8 +178,8 @@ export async function createStockTransfer({ fromWarehouseId, toWarehouseId, rema
         createdBy: actor.id,
       },
     })
-    await tx.stockTransferItem.createMany({ data: items.map((item, index) => ({ ...item, lineNo: index + 1, stockTransferId: transfer.id, createdBy: actor.id })) })
-    await reserveLines(tx, from.id, items, sourceOf(transfer, "Stock transfer made"), actor)
+    await createLines(tx, transfer.id, items, actor)
+    await reserveLines(tx, fromWarehouseId, items, sourceOf(transfer, "Stock transfer made"), actor)
     if (status === "approved") await approveOnSave(tx, SCREEN, transfer.id, actor)
     return transfer
   })
@@ -145,33 +191,33 @@ export async function createStockTransfer({ fromWarehouseId, toWarehouseId, rema
  * back the difference; a rejected one held nothing, so it reserves its lines again (refused if the stock has gone).
  * Every save sets the status again as on create, so editing a rejected transfer submits it again.
  */
-export async function updateStockTransfer(id: number, { items, ...data }: UpdateStockTransferBody, actor: Actor) {
+export async function updateStockTransfer(id: number, { items, ...fields }: UpdateStockTransferBody, actor: Actor) {
   await db.$transaction(async (tx) => {
     const before = await lockTransfer(tx, id)
     if (before.status !== "pending" && before.status !== "rejected") throw new StockTransferNotEditableError(before.stockTransferNumber, before.status)
-    const fromWarehouseId = data.fromWarehouseId ?? before.fromWarehouseId
-    const toWarehouseId = data.toWarehouseId ?? before.toWarehouseId
+    const fromWarehouseId = fields.fromWarehouseId ?? before.fromWarehouseId
+    const toWarehouseId = fields.toWarehouseId ?? before.toWarehouseId
     if (fromWarehouseId === toWarehouseId) throw new BadRequestError("Pick two different warehouses")
     await pickedWarehouse(tx, fromWarehouseId)
     await pickedWarehouse(tx, toWarehouseId)
 
     const held = before.status === "pending" ? before.items : []
     const lines = items ?? before.items.map(({ productId, quantity, invoiceId }) => ({ productId, quantity, invoiceId }))
-    await lockForLines(tx, [...held, ...lines])
+    await lockInvoicesAndProducts(tx, [...held, ...lines])
     await assertLines(tx, lines, id)
 
     const modified = { modifiedBy: actor.id, modifiedAt: new Date() }
     if (items) {
       await tx.stockTransferItem.updateMany({ where: { stockTransferId: id, isDeleted: false }, data: { isDeleted: true, ...modified } })
-      await tx.stockTransferItem.createMany({ data: items.map((item, index) => ({ ...item, lineNo: index + 1, stockTransferId: id, createdBy: actor.id })) })
+      await createLines(tx, id, items, actor)
     }
     const status = await savedStatus(SCREEN, tx)
-    await tx.stockTransfer.update({ where: { id }, data: { ...data, status, ...modified } })
+    await tx.stockTransfer.update({ where: { id }, data: { ...fields, status, ...modified } })
 
     // Give back first, then reserve, so stock freed by a smaller line can go to a bigger one.
     const source = sourceOf(before, before.status === "rejected" ? "Stock transfer resubmitted" : "Stock transfer edited")
     if (fromWarehouseId === before.fromWarehouseId) {
-      const { less, more } = difference(held, lines)
+      const { less, more } = reservationDifference(held, lines)
       await releaseLines(tx, fromWarehouseId, less, source, actor)
       await reserveLines(tx, fromWarehouseId, more, source, actor)
     } else {
@@ -186,8 +232,7 @@ export async function updateStockTransfer(id: number, { items, ...data }: Update
 /** Approves a pending transfer (no stock moves: it was reserved when made). */
 export async function approveStockTransfer(id: number, actor: Actor) {
   await db.$transaction(async (tx) => {
-    const transfer = await lockTransfer(tx, id)
-    if (transfer.status !== "pending") throw new StockTransferNotPendingError(transfer.stockTransferNumber, transfer.status)
+    await lockPendingTransfer(tx, id)
     await tx.stockTransfer.update({ where: { id }, data: { status: "approved", modifiedBy: actor.id, modifiedAt: new Date() } })
     await recordApproval(tx, { screen: SCREEN, documentId: id, decision: "approved" }, actor)
   })
@@ -197,9 +242,8 @@ export async function approveStockTransfer(id: number, actor: Actor) {
 /** Rejects a pending transfer, with a reason, and gives its reservation back. It can be edited and resubmitted. */
 export async function rejectStockTransfer(id: number, reason: string, actor: Actor) {
   await db.$transaction(async (tx) => {
-    const transfer = await lockTransfer(tx, id)
-    if (transfer.status !== "pending") throw new StockTransferNotPendingError(transfer.stockTransferNumber, transfer.status)
-    await lockForLines(tx, transfer.items)
+    const transfer = await lockPendingTransfer(tx, id)
+    await lockInvoicesAndProducts(tx, transfer.items)
     await releaseLines(tx, transfer.fromWarehouseId, transfer.items, sourceOf(transfer, `Stock transfer rejected: ${reason}`), actor)
     await tx.stockTransfer.update({ where: { id }, data: { status: "rejected", modifiedBy: actor.id, modifiedAt: new Date() } })
     await recordApproval(tx, { screen: SCREEN, documentId: id, decision: "rejected", reason }, actor)
@@ -215,7 +259,7 @@ export async function cancelStockTransfer(id: number, reason: string, actor: Act
       throw new StockTransferNotCancellableError(transfer.stockTransferNumber, transfer.status)
     }
     if (transfer.status !== "rejected") {
-      await lockForLines(tx, transfer.items)
+      await lockInvoicesAndProducts(tx, transfer.items)
       await releaseLines(tx, transfer.fromWarehouseId, transfer.items, sourceOf(transfer, `Stock transfer cancelled: ${reason}`), actor)
     }
     const now = new Date()
@@ -247,18 +291,22 @@ export async function sendShipment(id: number, { remarks, items }: BatchBody, ac
         createdBy: actor.id,
       },
     })
-    const remarksText = `Sent on ${transfer.stockTransferNumber} (shipment ${shipment.shipmentNo})`
     for (const { line, item } of lines) {
       const left = line.quantity.sub(line.sentQuantity)
       if (item.quantity.gt(left)) {
         throw new StockTransferQuantityError(`${line.product.sku}: ${item.quantity} to send, but only ${left} left on line ${line.lineNo}`)
       }
-      await tx.stockTransferItem.update({ where: { id: line.id }, data: { sentQuantity: { increment: item.quantity }, modifiedBy: actor.id, modifiedAt: new Date() } })
+      await tx.stockTransferItem.update({
+        where: { id: line.id },
+        data: { sentQuantity: { increment: item.quantity }, modifiedBy: actor.id, modifiedAt: new Date() },
+      })
     }
     await tx.stockTransferShipmentItem.createMany({
       data: lines.map(({ line, item }) => ({ shipmentId: shipment.id, stockTransferItemId: line.id, quantity: item.quantity, createdBy: actor.id })),
     })
-    await send(tx, transfer.fromWarehouseId, byProduct(lines.map(({ line, item }) => ({ productId: line.productId, quantity: item.quantity }))), sourceOf(transfer, remarksText), actor)
+    const sent = lines.map(({ line, item }) => ({ productId: line.productId, quantity: item.quantity }))
+    const source = sourceOf(transfer, `Sent on ${transfer.stockTransferNumber} (shipment ${shipment.shipmentNo})`)
+    await send(tx, transfer.fromWarehouseId, changesByProduct(sent), source, actor)
     await tx.stockTransfer.update({ where: { id }, data: { status: "inTransit", modifiedBy: actor.id, modifiedAt: new Date() } })
   })
   return getStockTransfer(id)
@@ -277,7 +325,7 @@ export async function receiveGoods(id: number, { remarks, items }: BatchBody, ac
       throw new StockTransferStatusError(`${transfer.stockTransferNumber} is ${transfer.status}: there is nothing in transit to receive`)
     }
     const lines = pickLines(transfer, items)
-    const forInvoice = await linesForInvoice(tx, lines.map(({ line }) => line))
+    const invoiceLineIds = await lockLinesForInvoice(tx, lines.map(({ line }) => line))
     await lockProducts(tx, lines.map(({ line }) => line.productId))
 
     const receipt = await tx.stockTransferReceipt.create({
@@ -289,7 +337,6 @@ export async function receiveGoods(id: number, { remarks, items }: BatchBody, ac
         createdBy: actor.id,
       },
     })
-    const remarksText = `Received on ${transfer.stockTransferNumber} (receipt ${receipt.receiptNo})`
     for (const { line, item } of lines) {
       const inTransit = line.sentQuantity.sub(line.receivedQuantity)
       if (item.quantity.gt(inTransit)) {
@@ -303,177 +350,15 @@ export async function receiveGoods(id: number, { remarks, items }: BatchBody, ac
     await tx.stockTransferReceiptItem.createMany({
       data: lines.map(({ line, item }) => ({ receiptId: receipt.id, stockTransferItemId: line.id, quantity: item.quantity, createdBy: actor.id })),
     })
-    const moved = lines.map(({ line, item }) => ({ productId: line.productId, quantity: item.quantity, committed: forInvoice.has(line.id) }))
-    const source = sourceOf(transfer, remarksText)
-    await receiveTransfer(tx, transfer.toWarehouseId, byProduct(moved.filter((change) => !change.committed)), source, actor)
-    await receiveForInvoice(tx, transfer.toWarehouseId, byProduct(moved.filter((change) => change.committed)), source, actor)
+    const received = lines.map(({ line, item }) => ({ productId: line.productId, quantity: item.quantity, isForInvoice: invoiceLineIds.has(line.id) }))
+    const source = sourceOf(transfer, `Received on ${transfer.stockTransferNumber} (receipt ${receipt.receiptNo})`)
+    await receiveTransfer(tx, transfer.toWarehouseId, changesByProduct(received.filter((change) => !change.isForInvoice)), source, actor)
+    await receiveForInvoice(tx, transfer.toWarehouseId, changesByProduct(received.filter((change) => change.isForInvoice)), source, actor)
 
-    const open = await tx.stockTransferItem.count({
+    const openLineCount = await tx.stockTransferItem.count({
       where: { stockTransferId: id, isDeleted: false, receivedQuantity: { lt: tx.stockTransferItem.fields.quantity } },
     })
-    if (open === 0) await tx.stockTransfer.update({ where: { id }, data: { status: "completed", modifiedBy: actor.id, modifiedAt: new Date() } })
+    if (openLineCount === 0) await tx.stockTransfer.update({ where: { id }, data: { status: "completed", modifiedBy: actor.id, modifiedAt: new Date() } })
   })
   return getStockTransfer(id)
 }
-
-// ─── For the invoice and delivery note modules ───
-
-/**
- * How much of an invoice's committed stock is on transfers (reserved until sent, in transit until received), per
- * product. Cancelling the invoice releases only the rest; its delivery note can't be issued while any is.
- */
-export async function invoiceStockOnTransfers(tx: Prisma.TransactionClient, invoiceId: number) {
-  const lines = await tx.stockTransferItem.findMany({
-    where: { invoiceId, isDeleted: false, stockTransfer: { status: { in: holdingStatuses } } },
-    select: { productId: true, quantity: true, receivedQuantity: true, stockTransfer: { select: { stockTransferNumber: true } } },
-  })
-  return lines
-    .map((line) => ({ productId: line.productId, quantity: line.quantity.sub(line.receivedQuantity), stockTransferNumber: line.stockTransfer.stockTransferNumber }))
-    .filter((line) => line.quantity.gt(0))
-}
-
-// ─── Helpers ───
-
-type Tx = Prisma.TransactionClient
-type Line = Pick<StockTransferItemInput, "productId" | "quantity" | "invoiceId">
-
-/** Locks the transfer row and returns it with its lines. */
-async function lockTransfer(tx: Tx, id: number) {
-  await tx.$executeRaw`SELECT 1 FROM "StockTransfer" WHERE id = ${id} FOR UPDATE`
-  const transfer = await tx.stockTransfer.findUnique({
-    where: { id },
-    include: {
-      items: {
-        where: { isDeleted: false },
-        orderBy: { lineNo: "asc" },
-        include: { product: { select: { sku: true } } },
-      },
-    },
-  })
-  if (!transfer || transfer.isDeleted) throw new NotFoundError("Stock transfer", String(id))
-  return transfer
-}
-
-type LockedTransfer = Awaited<ReturnType<typeof lockTransfer>>
-
-/** Locks the invoices the lines name, then their products (both in id order). */
-async function lockForLines(tx: Tx, lines: readonly Line[]) {
-  const invoiceIds = [...new Set(lines.flatMap((line) => (line.invoiceId === null ? [] : [line.invoiceId])))].toSorted((a, b) => a - b)
-  if (invoiceIds.length > 0) await tx.$queryRaw`SELECT id FROM "Invoice" WHERE id = ANY(${invoiceIds}::int[]) ORDER BY id FOR UPDATE`
-  await lockProducts(tx, lines.map((line) => line.productId))
-}
-
-/**
- * Checks the lines of a transfer (`transferId`: the one being edited, null on create): every
- * product exists and isn't deleted, and a line that names an invoice moves at most what that invoice has committed of
- * the product and isn't on another transfer. Available and free stock
- * are checked by the stock module as it reserves.
- */
-async function assertLines(tx: Tx, lines: readonly Line[], transferId: number | null) {
-  const products = await tx.product.findMany({
-    where: { id: { in: [...new Set(lines.map((line) => line.productId))] } },
-    select: { id: true, sku: true, soldInFractions: true, isDeleted: true },
-  })
-  for (const line of lines) {
-    const product = products.find((row) => row.id === line.productId)
-    if (!product || product.isDeleted) throw new BadRequestError(`Product ${line.productId} doesn't exist or is deleted`)
-    assertQuantityFits(product, line.quantity)
-  }
-
-  for (const line of lines) {
-    if (line.invoiceId === null) continue
-    const sku = products.find((row) => row.id === line.productId)!.sku
-    const invoice = await tx.invoice.findUnique({
-      where: { id: line.invoiceId },
-      select: {
-        invoiceNumber: true,
-        status: true,
-        deliveryNotes: { where: { status: "draft" }, select: { id: true } },
-        items: { where: { productId: line.productId, isDeleted: false }, select: { quantity: true } },
-      },
-    })
-    if (!invoice) throw new StockTransferInvoiceError(`Invoice ${line.invoiceId} doesn't exist`)
-    const number = invoice.invoiceNumber ?? `Invoice ${line.invoiceId}`
-    if (invoice.status !== "finalized") throw new StockTransferInvoiceError(`${number} isn't finalized, so it has no committed stock to move`)
-    if (invoice.deliveryNotes.length === 0) throw new StockTransferInvoiceError(`${number} has no draft delivery note: it is already issued or cancelled`)
-    const sold = sumQuantities(invoice.items.map((item) => item.quantity))
-    if (sold.isZero()) throw new StockTransferInvoiceError(`${sku} isn't on ${number}`)
-    const elsewhere = await tx.stockTransferItem.findMany({
-      where: {
-        invoiceId: line.invoiceId,
-        productId: line.productId,
-        isDeleted: false,
-        stockTransfer: { status: { in: holdingStatuses }, ...(transferId !== null && { id: { not: transferId } }) },
-      },
-      select: { quantity: true, receivedQuantity: true },
-    })
-    const movable = sold.sub(sumQuantities(elsewhere.map((other) => other.quantity.sub(other.receivedQuantity))))
-    if (line.quantity.gt(movable)) {
-      throw new StockTransferQuantityError(`${number} has ${movable} of ${sku} that can be moved (${sold} sold, the rest on other transfers)`)
-    }
-  }
-}
-
-/** The lines of a transfer that move an invoice's committed stock and whose invoice is still finalized. */
-async function linesForInvoice(tx: Tx, lines: readonly { id: number; invoiceId: number | null }[]) {
-  const invoiceIds = [...new Set(lines.flatMap((line) => (line.invoiceId === null ? [] : [line.invoiceId])))].toSorted((a, b) => a - b)
-  if (invoiceIds.length === 0) return new Set<number>()
-  await tx.$queryRaw`SELECT id FROM "Invoice" WHERE id = ANY(${invoiceIds}::int[]) ORDER BY id FOR UPDATE`
-  const finalized = await tx.invoice.findMany({ where: { id: { in: invoiceIds }, status: "finalized" }, select: { id: true } })
-  const ids = new Set(finalized.map((invoice) => invoice.id))
-  return new Set(lines.filter((line) => line.invoiceId !== null && ids.has(line.invoiceId)).map((line) => line.id))
-}
-
-/** Reserves lines in the source: plain lines from available stock, invoice lines from the invoice's commitment. */
-async function reserveLines(tx: Tx, warehouseId: number, lines: readonly Line[], source: StockMovementSource, actor: Actor) {
-  await reserve(tx, warehouseId, byProduct(lines.filter((line) => line.invoiceId === null)), source, actor)
-  await reserveForInvoice(tx, warehouseId, byProduct(lines.filter((line) => line.invoiceId !== null)), source, actor)
-}
-
-/**
- * Gives a reservation back: available again, or committed again to an invoice that is still finalized (one cancelled
- * meanwhile has nothing committed left, so its goods become available).
- */
-async function releaseLines(tx: Tx, warehouseId: number, lines: readonly Line[], source: StockMovementSource, actor: Actor) {
-  const invoiceIds = [...new Set(lines.flatMap((line) => (line.invoiceId === null ? [] : [line.invoiceId])))]
-  const finalized = new Set(
-    (await tx.invoice.findMany({ where: { id: { in: invoiceIds }, status: "finalized" }, select: { id: true } })).map((invoice) => invoice.id),
-  )
-  const committed = (line: Line) => line.invoiceId !== null && finalized.has(line.invoiceId)
-  await unreserve(tx, warehouseId, byProduct(lines.filter((line) => !committed(line))), source, actor)
-  await unreserveForInvoice(tx, warehouseId, byProduct(lines.filter(committed)), source, actor)
-}
-
-/** What a pending transfer must give back (`less`) and reserve (`more`) to go from `held` to `wanted`, per product and invoice. */
-function difference(held: readonly Line[], wanted: readonly Line[]) {
-  const key = (line: Line) => `${line.productId}|${line.invoiceId ?? ""}`
-  const totals = new Map<string, Line>()
-  for (const line of held) totals.set(key(line), { ...line, quantity: (totals.get(key(line))?.quantity ?? NO_QUANTITY).sub(line.quantity) })
-  for (const line of wanted) totals.set(key(line), { ...line, quantity: (totals.get(key(line))?.quantity ?? NO_QUANTITY).add(line.quantity) })
-  const changes = [...totals.values()]
-  return {
-    less: changes.filter((line) => line.quantity.lt(0)).map((line) => ({ ...line, quantity: line.quantity.neg() })),
-    more: changes.filter((line) => line.quantity.gt(0)),
-  }
-}
-
-/** One change per product, quantities added up (the stock module takes each product once per movement). */
-function byProduct(lines: readonly { productId: string; quantity: Prisma.Decimal }[]): StockChange[] {
-  const totals = new Map<string, Prisma.Decimal>()
-  for (const { productId, quantity } of lines) totals.set(productId, (totals.get(productId) ?? NO_QUANTITY).add(quantity))
-  return [...totals].map(([productId, quantity]) => ({ productId, quantity }))
-}
-
-/** Each sent or received line with the transfer's line it names (400 for a line of another transfer). */
-function pickLines(transfer: LockedTransfer, items: BatchBody["items"]) {
-  return items.map((item) => {
-    const line = transfer.items.find((row) => row.id === item.stockTransferItemId)
-    if (!line) throw new BadRequestError(`Line ${item.stockTransferItemId} isn't on ${transfer.stockTransferNumber}`)
-    return { line, item }
-  })
-}
-
-function sourceOf(transfer: { id: number; stockTransferNumber: string }, remarks: string): StockMovementSource {
-  return { stockTransferId: transfer.id, reference: transfer.stockTransferNumber, remarks }
-}
-

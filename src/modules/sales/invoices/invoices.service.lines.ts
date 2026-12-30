@@ -4,8 +4,8 @@ import { calculateAmounts, fromHundredths, toHundredths } from "#money/cents.js"
 import { CALCULATION_VERSION, lineVatRate } from "#money/documentAmounts.js"
 import { roundMoney } from "#money/lineAmounts.js"
 import { assertQuantityFits } from "#money/quantities.js"
-import type { QuotationItemInput } from "#modules/sales/quotations/quotations.schema.js"
 import type { Settings } from "#modules/admin/settings/settings.service.js"
+import type { QuotationItemInput } from "#modules/sales/quotations/quotations.schema.js"
 
 /**
  * How an invoice's lines get their VAT rates (docs/plans/document-amounts.md D8): an invoice made from a quotation
@@ -17,6 +17,9 @@ interface InvoiceVat {
   companyRate: number
   quotedRates: Map<string, Prisma.Decimal>
 }
+
+/** A line worked out by buildLines, ready to save. */
+export type NewInvoiceLine = Awaited<ReturnType<typeof buildLines>>["lines"][number]
 
 export const settingsVat = (settings: Settings): InvoiceVat => ({
   method: settings.vatMethod,
@@ -65,8 +68,8 @@ export async function buildLines(
   const trackingTypeOf = (productId: string) => trackingTypesBefore.get(productId) ?? byId.get(productId)?.trackingType
   // A serial-tracked product is on one line, so the units it needs before finalizing are that line's quantity.
   const serialProducts = items.map((item) => item.productId).filter((productId) => trackingTypeOf(productId) === "serial")
-  const twice = serialProducts.find((productId, index) => serialProducts.indexOf(productId) !== index)
-  if (twice) throw new BadRequestError(`${byId.get(twice)?.sku ?? twice} is tracked by serial number: put all of it on one line`)
+  const productOnTwoLines = serialProducts.find((productId, index) => serialProducts.indexOf(productId) !== index)
+  if (productOnTwoLines) throw new BadRequestError(`${byId.get(productOnTwoLines)?.sku ?? productOnTwoLines} is tracked by serial number: put all of it on one line`)
 
   const companyRate = toHundredths(new Prisma.Decimal(vat.companyRate))
   const inputs = items.map((item, index) => {

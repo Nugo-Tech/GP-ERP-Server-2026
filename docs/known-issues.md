@@ -2,7 +2,7 @@
 
 Problems found in the code but not fixed yet. Delete an entry when it's fixed.
 
-Last checked: 2026-11-03.
+Last checked: 2026-12-30.
 
 ## Older databases: times the app saved read 5:30 early
 
@@ -25,12 +25,6 @@ sends a time without its offset, so each time the app saved was stored 5:30 earl
 The rows are left as they are: nothing in a row says which way it was written, so a blanket shift would break the right
 ones.
 
-## Suppliers: small bugs in the module
-
-- `suppliers.routes.ts`: `GET /:id` has no `cache: ["Supplier"]`.
-- `suppliers.service.ts`: `getSupplier` says "Customer … not found", and `?q=` doesn't search `code` although the
-  query's description says it does.
-
 ## Comments that don't match the ids
 
 - `schema.prisma`: the comment above `model Customer` says `CUS000001`; ids are `CUST000001`.
@@ -39,3 +33,20 @@ ones.
 
 - `@@index([id])` on Customer and Supplier repeats the primary key's index. The migrations that created them are
   applied, so remove the line from both models and drop `Customer_id_idx` and `Supplier_id_idx` in a new migration.
+
+## Found in the review before the test deployment (2026-12-30)
+
+- **The app must send an `Idempotency-Key` for stock adjustments** (`POST /products/:id/stock-adjustments`). The server
+  returns the first adjustment for a repeated key, but until the client sends one a retry is applied twice.
+- Deleting a category or branch at the same moment something starts using it isn't locked, so both can succeed.
+- `serial-items.service.units.ts`: a serial can't equal a pallet number, but a new pallet number isn't checked against
+  existing serials.
+- `numbers.service.ts`: `getSettings()` runs inside the caller's transaction. It is nearly always cached; just after a
+  settings change, many creates at once each need a second connection.
+- When one repair holds a unit that has a serial but isn't scanned yet, another repair's new serial, or lowering a GRN
+  delivery, can be refused (409) until that unit is scanned. No figure goes wrong.
+- To decide: a GP claim accepts a deleted customer, who may still be the real buyer.
+- `invoice-report` and `item-report` limit their invoices but not their credit notes.
+- `npm audit` lists problems in tools and in exceljs's zip reader. None is reachable through the API (the server only
+  writes Excel files). Prisma's and exceljs's fixes are major versions.
+- The `scripts/import-old-*.ts` scripts are replaced by `old-erp-migration` and unsafe on a migrated database.

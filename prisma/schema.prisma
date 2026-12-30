@@ -1559,6 +1559,7 @@ model StockAdjustment {
   warehouseId Int
   reason      String
   change      Json // exactly one of quantity, add, remove or register, as sent (products.schema.ts stockAdjustmentChange)
+  requestKey  String?               @unique // the request's Idempotency-Key, so a repeated save returns without recording it again (platform/http/requestKey.ts)
   creator     User?                 @relation("StockAdjustmentCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
   createdBy   String?
   createdAt   DateTime              @default(now()) @db.Timestamptz(3)

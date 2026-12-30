@@ -1,6 +1,9 @@
 // What the one search box of an overview can mean (the sales overview, and the purchase overview in
-// modules/procurement/purchase-overview). The text is always matched against document numbers and names; when it also reads as a
-// day, a month or an amount, orders with a document on that day or with that total match too. Pure: no database.
+// modules/procurement/purchase-overview). The text is always matched against document numbers and names; when it also
+// reads as a day, a month or an amount, orders with a document on that day or with that total match too. Pure: no
+// database.
+
+const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"]
 
 /** Days in the company's calendar, as ISO dates ("2026-11-19"), both included. */
 export interface DayRange {
@@ -30,8 +33,6 @@ export function containsPattern(text: string) {
 export function exactPattern(text: string) {
   return text.replace(/[\\%_]/g, (c) => `\\${c}`)
 }
-
-const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"]
 
 // The ways a person types a day or month here: ISO (2026-11-19, 2026-11), day first as in Sri Lanka (19/11/2026,
 // 19-11-2026, 19.11.2026, 11/2026), and the app's own date display in either order (19 Nov 2026, Nov 19, 2026, Nov 2026).

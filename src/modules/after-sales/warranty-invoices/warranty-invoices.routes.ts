@@ -119,6 +119,35 @@ const routes: FastifyPluginAsyncZod = async (app) => {
   )
 
   app.post(
+    "/:id/serials/scan",
+    {
+      schema: {
+        params: warrantyInvoiceIdParams,
+        body: scanSerialBody,
+        response: { 200: scanSerialResult },
+        description:
+          "Drafts only: picks the scanned replacement unit (or a pallet's units) in `warehouseId` for its line, as " +
+          "`POST /invoices/:id/serials/scan` does for other invoices. 404 `SERIAL_NOT_FOUND`, 409 `SERIAL_NOT_AVAILABLE` " +
+          "with the reason.",
+      },
+      config: { permission: "WARRANTY_INVOICES.ADD_SERIALS" },
+    },
+    (req) => scanWarrantyInvoiceSerial(req.params.id, req.body, actorOf(req)),
+  )
+
+  app.delete(
+    "/:id/serials/:serialItemId",
+    {
+      schema: { params: invoiceSerialParams, description: "Drafts only: takes a scanned unit off (a wrong scan)" },
+      config: { permission: "WARRANTY_INVOICES.ADD_SERIALS" },
+    },
+    async (req, reply) => {
+      await releaseWarrantyInvoiceSerial(req.params.id, req.params.serialItemId, actorOf(req))
+      return reply.status(204).send()
+    },
+  )
+
+  app.post(
     "/:id/confirm-payment",
     {
       schema: {
@@ -197,35 +226,6 @@ const routes: FastifyPluginAsyncZod = async (app) => {
       config: { permission: "WARRANTY_INVOICES.CANCEL" },
     },
     (req) => cancelWarrantyInvoice(req.params.id, req.body.reason, actorOf(req), req.user.permissions),
-  )
-
-  app.post(
-    "/:id/serials/scan",
-    {
-      schema: {
-        params: warrantyInvoiceIdParams,
-        body: scanSerialBody,
-        response: { 200: scanSerialResult },
-        description:
-          "Drafts only: picks the scanned replacement unit (or a pallet's units) in `warehouseId` for its line, as " +
-          "`POST /invoices/:id/serials/scan` does for other invoices. 404 `SERIAL_NOT_FOUND`, 409 `SERIAL_NOT_AVAILABLE` " +
-          "with the reason.",
-      },
-      config: { permission: "WARRANTY_INVOICES.ADD_SERIALS" },
-    },
-    (req) => scanWarrantyInvoiceSerial(req.params.id, req.body, actorOf(req)),
-  )
-
-  app.delete(
-    "/:id/serials/:serialItemId",
-    {
-      schema: { params: invoiceSerialParams, description: "Drafts only: takes a scanned unit off (a wrong scan)" },
-      config: { permission: "WARRANTY_INVOICES.ADD_SERIALS" },
-    },
-    async (req, reply) => {
-      await releaseWarrantyInvoiceSerial(req.params.id, req.params.serialItemId, actorOf(req))
-      return reply.status(204).send()
-    },
   )
 }
 

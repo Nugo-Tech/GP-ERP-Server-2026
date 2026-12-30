@@ -23,7 +23,7 @@ export const contentfulConfigured = () => !!env.CONTENTFUL_PRODUCTS_SPACE_ID && 
 const baseUrl = () => `https://cdn.contentful.com/spaces/${env.CONTENTFUL_PRODUCTS_SPACE_ID}/environments/${env.CONTENTFUL_ENVIRONMENT}`
 
 /** Waits and tries again while Contentful is rate limiting or failing. */
-async function get<T>(url: string): Promise<T> {
+async function fetchContentful<T>(url: string): Promise<T> {
   if (!contentfulConfigured()) throw new ContentfulOffError()
   for (let attempt = 1; ; attempt++) {
     const res = await fetch(url, { headers: { Authorization: `Bearer ${env.CONTENTFUL_PRODUCTS_ACCESS_TOKEN}` } })
@@ -51,7 +51,7 @@ async function readEntries(contentType: string, filter: Record<string, string>) 
   // Oldest first, so an entry published during the read lands at the end instead of shifting the pages already read.
   for (let skip = 0; ; skip += PAGE_SIZE) {
     const query = new URLSearchParams({ content_type: contentType, order: "sys.updatedAt,sys.id", limit: String(PAGE_SIZE), skip: String(skip), ...filter })
-    const page = await get<EntriesPage>(`${baseUrl()}/entries?${query}`)
+    const page = await fetchContentful<EntriesPage>(`${baseUrl()}/entries?${query}`)
     entries.push(...page.items)
     for (const asset of page.includes?.Asset ?? []) {
       const url = asset.fields.file?.url

@@ -4,7 +4,8 @@ import { db } from "#core/db.js"
 import { cleanupTestUsers, signIn, startApp, type TestUser } from "#test/helpers.js"
 
 // GET /customers/sync, /suppliers/sync and /products/sync (src/platform/http/pagination.ts → Sync): every live row in
-// lean form, then only what changed, whoever changed it. Writes one test customer, supplier and product, removed after.
+// lean form, then only what changed, whoever changed it. Writes one test customer, supplier, category and product,
+// removed after.
 
 let app: App
 let viewer: TestUser
@@ -16,7 +17,7 @@ beforeAll(async () => {
   app = await startApp()
   viewer = await signIn(app, ["CUSTOMERS.VIEW", "SUPPLIERS.VIEW", "PRODUCTS.VIEW"])
   noAccess = await signIn(app, [])
-  const category = await db.category.findFirstOrThrow({ where: { isDeleted: false }, select: { id: true } })
+  const category = await db.category.create({ data: { name: `TEST-${stamp}` } })
   ids.customer = (await db.customer.create({ data: { code: `TEST-${stamp}`, type: "B2C", name: `Test Customer ${stamp}`, country: "LK" } })).id
   ids.supplier = (await db.supplier.create({ data: { code: `TEST-${stamp}`, name: `Test Supplier ${stamp}`, country: "LK" } })).id
   ids.product = (
@@ -26,6 +27,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await db.product.deleteMany({ where: { sku: `TEST-${stamp}` } })
+  await db.category.deleteMany({ where: { name: `TEST-${stamp}` } })
   await db.supplier.deleteMany({ where: { code: `TEST-${stamp}` } })
   await db.customer.deleteMany({ where: { code: `TEST-${stamp}` } })
   await cleanupTestUsers()
@@ -88,11 +90,12 @@ describe.each(lists)("GET /$list/sync", ({ list, id, count }) => {
 describe("lean rows", () => {
   it("send what lists and pickers use, never cost or the audit fields", async () => {
     await db.product.update({ where: { id: ids.product }, data: { isDeleted: false } })
+    await db.customer.update({ where: { id: ids.customer }, data: { isDeleted: false } })
     const product = (await sync("products")).rows.find((row) => row.id === ids.product)
     expect(product).toMatchObject({ sku: `TEST-${stamp}`, price: 100, stockAvailable: 0 })
     expect(product).not.toHaveProperty("cost")
     expect(product).not.toHaveProperty("createdBy")
-    const customer = (await sync("customers")).rows[0]
+    const customer = (await sync("customers")).rows.find((row) => row.id === ids.customer)
     expect(customer).toHaveProperty("street") // the forms show the chosen customer's address
     expect(customer).not.toHaveProperty("notes")
     expect(customer).not.toHaveProperty("vatNumber")

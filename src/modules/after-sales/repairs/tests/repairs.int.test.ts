@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import type { App } from "#app.js"
 import { db } from "#core/db.js"
+import type { Actor } from "#security/auth.plugin.js"
+import { registerUnits } from "#modules/warehouse/serial-items/serial-items.service.units.js"
 import { checkStock } from "#modules/warehouse/stock/stock.service.js"
 import {
   cleanupTestUsers,
@@ -28,6 +30,7 @@ let unitIds: number[]
 let noteId: number
 let repairId: number
 let restoreTechnicians: () => Promise<void>
+const products: string[] = [] // every test product
 const stamp = Date.now()
 const serials = [`TEST-RP-${stamp}-1`, `TEST-RP-${stamp}-2`]
 
@@ -58,6 +61,7 @@ beforeAll(async () => {
     (await db.product.create({ data: { sku: `TEST-${stamp}${suffix}`, title: `Spare part ${stamp}${suffix}`, categoryId, warrantyMonths: 0, trackingType, price: 100 } })).id
   partId = await product("-P", "quantity")
   serialPartId = await product("-S", "serial")
+  products.push(partId, serialPartId)
   await putStockInMain(partId, 5)
   await putStockInMain(serialPartId, 2)
   unitIds = await Promise.all(serials.map(async (serialNumber) => (await db.serialItem.create({ data: { productId: serialPartId, serialNumber, warehouseId: mainId } })).id))
@@ -80,11 +84,11 @@ afterAll(async () => {
   await db.repairReceivedNoteItem.deleteMany({ where: { repairReceivedNoteId: noteId } })
   await db.repairReceivedNote.deleteMany({ where: { id: noteId } })
   // Every unit of the test products, the ones a scan registered too.
-  await db.serialItemMovement.deleteMany({ where: { serialItem: { productId: { in: [partId, serialPartId] } } } })
-  await db.serialItem.deleteMany({ where: { productId: { in: [partId, serialPartId] } } })
-  await db.stockMovement.deleteMany({ where: { productId: { in: [partId, serialPartId] } } })
-  await db.stockLevel.deleteMany({ where: { productId: { in: [partId, serialPartId] } } })
-  await db.product.deleteMany({ where: { id: { in: [partId, serialPartId] } } })
+  await db.serialItemMovement.deleteMany({ where: { serialItem: { productId: { in: products } } } })
+  await db.serialItem.deleteMany({ where: { productId: { in: products } } })
+  await db.stockMovement.deleteMany({ where: { productId: { in: products } } })
+  await db.stockLevel.deleteMany({ where: { productId: { in: products } } })
+  await db.product.deleteMany({ where: { id: { in: products } } })
   await db.category.deleteMany({ where: { name: `TEST-${stamp}` } })
   await restoreTechnicians()
   await cleanupTestUsers()
@@ -251,5 +255,114 @@ describe("a repair job's life", () => {
     expect(found.json().data).toMatchObject([{ id: repairId, repairReceivedNote: { customerName: `Nimal ${stamp}` } }])
     expect((await call("GET", `/repairs/by-ids?ids=${repairId}`, undefined, viewer)).json()).toHaveLength(1)
     expect((await call("POST", `/repairs/${repairId}/complete`, undefined, viewer)).statusCode).toBe(403)
+  })
+})
+
+// Units without a serial number are registered when scanned (docs/plans/serial-numbers.md §C). What a repair holds with no
+// unit scanned yet is its own to register, and nobody else's.
+describe("new serials for stock a repair holds", () => {
+  const jobs: number[] = [] // notes
+  let productId: string
+  let count = 0
+
+  /** A serial-tracked product with `quantity` in Main, none with a serial number. */
+  async function stockWithoutSerials(quantity: number) {
+    const { categoryId } = await db.product.findUniqueOrThrow({ where: { id: serialPartId }, select: { categoryId: true } })
+    const sku = `TEST-${stamp}-N${count++}`
+    productId = (await db.product.create({ data: { sku, title: sku, categoryId, warrantyMonths: 0, trackingType: "serial", price: 100 } })).id
+    products.push(productId)
+    await putStockInMain(productId, quantity)
+  }
+
+  /** A repair, on its own note, holding `quantity` of the product. */
+  async function repairHolding(quantity: number) {
+    const note = await call("POST", "/repair-received-notes", { isNonGp: true, customerName: "Nimal", customerPhone: "0771234567", receivedById: user.id, items: [{ model: "Inverter" }] })
+    const jobNoteId: number = note.json().id
+    jobs.push(jobNoteId)
+    await call("POST", `/repair-received-notes/${jobNoteId}/confirm`)
+    const res = await call("POST", "/repairs", { repairReceivedNoteId: jobNoteId, technicianId: user.id, serviceCharge: 1000, parts: [{ productId, warehouseId: mainId, quantity }] })
+    expect(res.statusCode).toBe(201)
+    return { id: res.json().id as number, noteId: jobNoteId }
+  }
+
+  const register = (id: number, suffix: string) => call("POST", `/repairs/${id}/serials`, { code: `${productId}-${suffix}`, newSerialProductId: productId })
+  const unitsInStock = () => db.serialItem.count({ where: { productId, status: "inStock" } })
+  const productProblems = async () => (await checkStock()).filter((problem) => problem.productId === productId)
+
+  afterAll(async () => {
+    const ofJobs = { repair: { repairReceivedNoteId: { in: jobs } } }
+    await db.repairSerialItem.deleteMany({ where: ofJobs })
+    await db.repairPart.deleteMany({ where: ofJobs })
+    await db.repairJobEvent.deleteMany({ where: { repairReceivedNoteId: { in: jobs } } })
+    await db.repair.deleteMany({ where: { repairReceivedNoteId: { in: jobs } } })
+    await db.repairReceivedNoteItem.deleteMany({ where: { repairReceivedNoteId: { in: jobs } } })
+    await db.repairReceivedNote.deleteMany({ where: { id: { in: jobs } } })
+  })
+
+  it("a repair holding all of it registers each, is completed, reopened, completed again and cancelled", async () => {
+    await stockWithoutSerials(2)
+    const repair = await repairHolding(2)
+    expect(await stockOf(productId)).toEqual({ available: 0, committed: 2, onHand: 2 })
+    const first = await register(repair.id, "A")
+    expect(first.json()).toMatchObject({ serialNumber: `${productId}-A`, isNew: true })
+    expect((await register(repair.id, "B")).statusCode).toBe(200)
+    expect((await register(repair.id, "C")).json().error.code).toBe("SERIAL_NOT_AVAILABLE")
+
+    // Taken off again, the unit is still registered: its place can't be given to another new serial, only scanned.
+    const { serialItemId } = first.json()
+    expect((await call("DELETE", `/repairs/${repair.id}/serials/${serialItemId}`)).statusCode).toBe(204)
+    expect((await register(repair.id, "C")).json().error.code).toBe("NO_STOCK_WITHOUT_SERIAL")
+    expect((await call("POST", `/repairs/${repair.id}/serials`, { code: `${productId}-A` })).json()).toMatchObject({ serialItemId, isNew: false })
+
+    expect((await call("POST", `/repairs/${repair.id}/complete`)).json().status).toBe("completed")
+    expect(await stockOf(productId)).toEqual({ available: 0, committed: 0, onHand: 0 })
+    expect(await productProblems()).toEqual([])
+
+    expect((await call("POST", `/repairs/${repair.id}/reopen`, { reason: "Still faulty" })).json().status).toBe("inProgress")
+    expect(await stockOf(productId)).toEqual({ available: 0, committed: 2, onHand: 2 })
+    expect(await unitsInStock()).toBe(2)
+    expect(await productProblems()).toEqual([])
+    expect((await call("POST", `/repairs/${repair.id}/complete`)).json().status).toBe("completed")
+
+    expect((await call("POST", `/repair-received-notes/${repair.noteId}/cancel`, { reason: "Not wanted" })).json().status).toBe("cancelled")
+    expect(await stockOf(productId)).toEqual({ available: 2, committed: 0, onHand: 2 })
+    expect(await unitsInStock()).toBe(2)
+    expect(await productProblems()).toEqual([])
+  })
+
+  it("two repairs at the same time register no more than there is, each its own", async () => {
+    await stockWithoutSerials(3)
+    const [a, b] = [await repairHolding(2), await repairHolding(1)]
+    const scans = await Promise.all([register(a.id, "A1"), register(b.id, "B1"), register(a.id, "A2"), register(b.id, "B2"), register(a.id, "A3")])
+    expect(scans.filter((res) => res.statusCode === 200)).toHaveLength(3)
+    expect(await unitsInStock()).toBe(3)
+    for (const { id } of [a, b]) expect((await call("POST", `/repairs/${id}/complete`)).json().status).toBe("completed")
+    expect(await productProblems()).toEqual([])
+  })
+
+  it("nobody else can register what a repair holds, and the repair nothing that has its serial already", async () => {
+    await stockWithoutSerials(2)
+    const repair = await repairHolding(1)
+    const others = (quantity: number) =>
+      db.$transaction((tx) =>
+        registerUnits(
+          tx,
+          productId,
+          Array.from({ length: quantity }, (_, index) => ({ serialNumber: `${productId}-O${index}`, palletNumber: null, accessories: [] })),
+          { warehouseId: mainId, remarks: "Scanned on an invoice" },
+          { id: user.id } as Actor,
+        ),
+      )
+    await expect(others(2)).rejects.toMatchObject({ code: "NO_STOCK_WITHOUT_SERIAL" })
+    await others(1)
+    await expect(others(1)).rejects.toMatchObject({ code: "NO_STOCK_WITHOUT_SERIAL" })
+    expect((await register(repair.id, "R")).statusCode).toBe(200)
+    expect(await unitsInStock()).toBe(2)
+
+    // All registered by a draft invoice's scan before the repair held it: nothing left without a serial.
+    await stockWithoutSerials(1)
+    await others(1)
+    const late = await repairHolding(1)
+    expect((await register(late.id, "R")).json().error.code).toBe("NO_STOCK_WITHOUT_SERIAL")
   })
 })

@@ -1,7 +1,7 @@
 import { logger } from "#core/logger.js"
 import { contentfulConfigured } from "./product-sync.contentful.js"
-import { findChanges } from "./product-sync.service.check.js"
 import { SyncRunningError } from "./product-sync.errors.js"
+import { findChanges } from "./product-sync.service.check.js"
 import { autoSyncDueChanges } from "./product-sync.service.sync.js"
 
 // When Contentful is checked. Contentful calls the webhook on every publish, often many times in a row, so a check
@@ -13,12 +13,6 @@ const AUTO_SYNC_EVERY_MS = 10 * 60_000
 
 const log = logger.child({ module: "product-sync" })
 let checkTimer: NodeJS.Timeout | undefined
-
-/** The webhook: (re)sets the check one minute from now. Returns when it starts. */
-export function checkContentfulSoon(): Date {
-  checkAfter(WAIT_AFTER_WEBHOOK_MS)
-  return new Date(Date.now() + WAIT_AFTER_WEBHOOK_MS)
-}
 
 function checkAfter(ms: number) {
   clearTimeout(checkTimer)
@@ -34,6 +28,12 @@ async function check() {
     if (err instanceof SyncRunningError) checkAfter(WAIT_AFTER_WEBHOOK_MS)
     else log.error({ err }, "checking Contentful for product changes failed")
   }
+}
+
+/** The webhook: (re)sets the check one minute from now. Returns when it starts. */
+export function checkContentfulSoon(): Date {
+  checkAfter(WAIT_AFTER_WEBHOOK_MS)
+  return new Date(Date.now() + WAIT_AFTER_WEBHOOK_MS)
 }
 
 /** Checks Contentful now and starts the automatic sync after 24 hours. Returns a function that stops both. */

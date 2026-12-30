@@ -5,8 +5,7 @@ import { dropdownUser } from "#modules/admin/dropdowns/dropdowns.schema.js"
 
 const userId = z.string().regex(/^USER\d{5,}$/, "Must be a user id like USER00001")
 const customerId = z.string().regex(/^CUST\d{6,}$/, "Must be a customer id like CUST000001")
-
-export const customerIdParams = z.object({ id: customerId })
+const phone = z.string().trim().regex(/^\+?\d{7,15}$/, "Must be a phone number like +94771234567, with no spaces")
 
 export const customerType = z.enum(["B2B", "B2C"])
 
@@ -21,63 +20,7 @@ export const birthdays = z
   )
   .max(20)
 
-export const customer = z.object({
-  id: z.string(),
-  code: z.string(),
-  type: customerType,
-  title: z.string().nullable(),
-  name: z.string(),
-  email: z.string().nullable(),
-  phones: z.array(z.string()),
-  houseNumber: z.string().nullable(),
-  street: z.string().nullable(),
-  city: z.string().nullable(),
-  district: z.string().nullable(),
-  province: z.string().nullable(),
-  country: z.string().nullable(),
-  contactPerson: z.string().nullable(),
-  contactPhones: z.array(z.string()),
-  vatNumber: z.string().nullable(),
-  tinNumber: z.string().nullable(),
-  pvNumber: z.string().nullable(),
-  seaRegistrationNumber: z.string().nullable().describe("Sri Lanka Sustainable Energy Authority registration"),
-  salesPerson: dropdownUser.nullable().describe("Who looks after this customer"),
-  birthdays,
-  isCommissioned: z.boolean(),
-  isActive: z.boolean().describe("Set by the system: last invoice within a year"),
-  lastInvoiceDate: z.date().nullable().describe("Set by the system"),
-  totalInvoices: z.number().int().describe("Set by the system"),
-  notes: z.string().nullable(),
-  createdBy: z.string().nullable(),
-  createdAt: z.date(),
-  modifiedBy: z.string().nullable(),
-  modifiedAt: z.date().nullable(),
-  isDeleted: z.boolean(),
-})
-
-export const customerPage = pageResult(customer)
-
-// A row of the list every client keeps (GET /customers/sync): what lists, pickers and forms show and search (the
-// forms show the chosen customer's address), nothing more.
-// The full record is GET /customers/:id.
-export const customerRow = customer.pick({
-  id: true,
-  code: true,
-  type: true,
-  name: true,
-  email: true,
-  phones: true,
-  houseNumber: true,
-  street: true,
-  city: true,
-  district: true,
-  isCommissioned: true,
-  isActive: true,
-  totalInvoices: true,
-  isDeleted: true,
-})
-
-export const customerSync = syncResult(customerRow)
+export const customerIdParams = z.object({ id: customerId })
 
 export const customerIdsQuery = z.object({
   ids: z
@@ -88,17 +31,12 @@ export const customerIdsQuery = z.object({
     .describe("Comma-separated customer ids, at most 100"),
 })
 
-// GET /customers/by-ids: the same rows as the sync, for the list the client keeps.
-export const customerList = z.array(customerRow)
-
 export const listCustomersQuery = pageQuery.extend({
   q: z.string().trim().min(1).optional().describe("Case-insensitive partial match on code, name or email"),
   city: z.string().trim().min(1).optional().describe("Exact match on city"),
   district: z.string().trim().min(1).optional().describe("Exact match on district"),
   includeDeleted: z.stringbool().default(false).describe("Include deleted customers"),
 })
-
-const phone = z.string().trim().regex(/^\+?\d{7,15}$/, "Must be a phone number like +94771234567, with no spaces")
 
 // Fields a client may send. isActive, lastInvoiceDate and totalInvoices are set by the system from invoices,
 // so they aren't here: zod drops them from a request.
@@ -153,6 +91,66 @@ export const createCustomerBody = customerFields.extend({
 export const updateCustomerBody = customerFields
   .extend({ isDeleted: z.boolean().describe("true = deleted: hidden from lists by default") })
   .partial()
+
+export const customer = z.object({
+  id: z.string(),
+  code: z.string(),
+  type: customerType,
+  title: z.string().nullable(),
+  name: z.string(),
+  email: z.string().nullable(),
+  phones: z.array(z.string()),
+  houseNumber: z.string().nullable(),
+  street: z.string().nullable(),
+  city: z.string().nullable(),
+  district: z.string().nullable(),
+  province: z.string().nullable(),
+  country: z.string().nullable(),
+  contactPerson: z.string().nullable(),
+  contactPhones: z.array(z.string()),
+  vatNumber: z.string().nullable(),
+  tinNumber: z.string().nullable(),
+  pvNumber: z.string().nullable(),
+  seaRegistrationNumber: z.string().nullable().describe("Sri Lanka Sustainable Energy Authority registration"),
+  salesPerson: dropdownUser.nullable().describe("Who looks after this customer"),
+  birthdays,
+  isCommissioned: z.boolean(),
+  isActive: z.boolean().describe("Set by the system: last invoice within a year"),
+  lastInvoiceDate: z.date().nullable().describe("Set by the system"),
+  totalInvoices: z.number().int().describe("Set by the system"),
+  notes: z.string().nullable(),
+  createdBy: z.string().nullable(),
+  createdAt: z.date(),
+  modifiedBy: z.string().nullable(),
+  modifiedAt: z.date().nullable(),
+  isDeleted: z.boolean(),
+})
+
+export const customerPage = pageResult(customer)
+
+// A row of the list every client keeps (GET /customers/sync): what lists, pickers and forms show and search (the
+// forms show the chosen customer's address), nothing more. The full record is GET /customers/:id.
+export const customerRow = customer.pick({
+  id: true,
+  code: true,
+  type: true,
+  name: true,
+  email: true,
+  phones: true,
+  houseNumber: true,
+  street: true,
+  city: true,
+  district: true,
+  isCommissioned: true,
+  isActive: true,
+  totalInvoices: true,
+  isDeleted: true,
+})
+
+export const customerSync = syncResult(customerRow)
+
+// GET /customers/by-ids: the same rows as the sync, for the list the client keeps.
+export const customerList = z.array(customerRow)
 
 export type ListCustomersQuery = z.infer<typeof listCustomersQuery>
 export type CreateCustomerBody = z.infer<typeof createCustomerBody>

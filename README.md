@@ -181,6 +181,10 @@ Authorization uses **permission codes**: a screen code plus a permission code, w
 - `POST /api/v1/auth/login { email, password }` sets an `httpOnly` cookie holding a random 256-bit session id.
 - The `Session` table is the source of truth. Rows are keyed by the SHA-256 of the id, so a leaked row can't be used to sign in. `expiresAt` slides with activity (`SESSION_TTL_SECONDS`), and expired rows are deleted on the next sign-in.
 - The table is read on every request, so ending a session takes effect at once. `expiresAt` is written at most every 15 minutes.
+- **Login limit:** after 5 failed sign-ins to one account from one IP address, or 50 from one address, within 5 minutes, the
+  next is refused (`429 TOO_MANY_LOGIN_ATTEMPTS`) until the window ends, even with the right password. Successful sign-ins
+  don't count. Counted in each server's memory. Behind a reverse proxy set `TRUST_PROXY` (on
+  DigitalOcean App Platform `CLIENT_IP_HEADER=do-connecting-ip`), or everyone shares the proxy's address.
 - `POST /api/v1/auth/logout` ends the current session.
 
 **Each request:**
@@ -211,7 +215,7 @@ puts every existing user in it.
 Not tied to branches or users: any warehouse serves any branch, and a worker picks one only where goods are handled.
 Reading them needs only a session; `WAREHOUSES.VIEW` shows the Admin card, and creating, renaming and deleting need
 `WAREHOUSES.CREATE` / `EDIT` / `DELETE` (any admin may give them). Names are unique, ignoring case (409). Delete is soft,
-with restore (`PATCH { isDeleted: false }`); one that holds stock or units can't be deleted (409). The migration creates
+with restore (`PATCH { isDeleted: false }`); one that holds stock can't be deleted (409). The migration creates
 **Main** and **Replacement**; `npm run import:old-replacement-stock -- <dir> [--dry-run|--apply]`
 (`scripts/import-old-replacement-stock.ts`, run once by the owner) fills Replacement with the old system's replacement
 stock: its `stock` becomes on hand there (`imported` movements), its serials units there; its issued, transferred and in

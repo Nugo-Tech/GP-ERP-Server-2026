@@ -1,6 +1,6 @@
 import { z } from "zod"
 import { dateOnly, money, quantity, quantityInput } from "#http/fields.js"
-import { pageQuery, pageResult, documentListLimit, onlySearchesAbove100, searchText } from "#http/pagination.js"
+import { documentListLimit, onlySearchesAbove100, pageQuery, pageResult, searchText } from "#http/pagination.js"
 import { approvalList } from "#modules/admin/approvals/approvals.schema.js"
 import { documentCustomer } from "#modules/sales/invoices/invoices.schema.js"
 import { expectedGrandTotal } from "#modules/sales/quotations/quotations.schema.js"
@@ -11,7 +11,9 @@ const customerId = z.string().regex(/^CUST\d{6,}$/, "Must be a customer id like 
 const intId = z.coerce.number().int().positive().max(2147483647)
 const id = z.number().int().positive().max(2147483647)
 
-export const creditNoteIdParams = z.object({ id: intId })
+const reason = z.string().trim().min(1, "Give a reason").max(500)
+
+const invoiceId = id.describe("A finalized invoice whose goods left (or an imported one)")
 
 export const creditNoteStatus = z
   .enum(["pending", "approved", "rejected", "cancelled"])
@@ -21,6 +23,77 @@ export const creditNoteStatus = z
   )
 
 export const creditNoteType = z.enum(["goodsReturn", "amountOnly"]).describe("goodsReturn: goods come back into a warehouse. amountOnly: a price correction")
+
+export const creditNoteIdParams = z.object({ id: intId })
+
+export const creditNoteIdsQuery = z.object({
+  ids: z
+    .string()
+    .regex(/^[1-9]\d*(,[1-9]\d*)*$/, "Comma-separated credit note ids")
+    .transform((text) => [...new Set(text.split(",").map(Number))])
+    .pipe(z.array(z.number().int().max(2147483647)).max(100))
+    .describe("Comma-separated credit note ids, at most 100"),
+})
+
+export const listCreditNotesQuery = pageQuery.extend({
+  limit: documentListLimit,
+  q: searchText
+    .optional()
+    .describe("Every word (3+ characters) must match part of the credit note or invoice number or the customer's code or name"),
+  since: dateOnly.optional().describe("Created on or after this day (UTC), plus every older one still pending: a list's usual window"),
+  status: creditNoteStatus.optional(),
+  type: creditNoteType.optional(),
+  customerId: customerId.optional(),
+  invoiceId: intId.optional(),
+}).refine(...onlySearchesAbove100)
+
+export const creditableInvoiceQuery = z.object({ invoiceId: intId })
+
+const onceEach = <Item extends { invoiceItemId: number | null }>(items: Item[]) => new Set(items.map((item) => item.invoiceItemId)).size === items.length
+
+const goodsReturnFields = z.object({
+  type: z.literal("goodsReturn"),
+  warehouseId: pickedWarehouseId,
+  reason,
+  items: z
+    .array(
+      z.object({
+        invoiceItemId: id,
+        quantity: quantityInput,
+        serialItemIds: z.array(id).max(5000).default([]).describe("The returned units, when the invoice was sold with serial numbers"),
+      }),
+    )
+    .min(1, "Add at least one product")
+    .max(200)
+    .refine(onceEach, "Each invoice line can be credited once per note"),
+  expectedGrandTotal,
+})
+
+const amountOnlyFields = z.object({
+  type: z.literal("amountOnly"),
+  reason,
+  items: z
+    .array(
+      z.object({
+        invoiceItemId: id.nullable().describe("null: the invoice's service charge"),
+        amount: money
+          .refine((value) => value.gt(0), "Must be more than 0")
+          .refine((value) => value.decimalPlaces() <= 2, "At most 2 decimals")
+          .describe("To give back, VAT included"),
+      }),
+    )
+    .min(1, "Add at least one line")
+    .max(200)
+    .refine(onceEach, "Each invoice line can be credited once per note"),
+  expectedGrandTotal,
+})
+
+export const createCreditNoteBody = z.discriminatedUnion("type", [goodsReturnFields.extend({ invoiceId }), amountOnlyFields.extend({ invoiceId })])
+
+// Every field is sent: the lines and the type depend on each other. The invoice never changes.
+export const updateCreditNoteBody = z.discriminatedUnion("type", [goodsReturnFields, amountOnlyFields])
+
+export const cancelCreditNoteBody = z.object({ reason })
 
 const party = z.object({ id: z.string(), name: z.string() })
 
@@ -91,29 +164,7 @@ export const creditNotePage = pageResult(creditNoteSummary)
 
 export const creditNoteSummaryList = z.array(creditNoteSummary)
 
-export const creditNoteIdsQuery = z.object({
-  ids: z
-    .string()
-    .regex(/^[1-9]\d*(,[1-9]\d*)*$/, "Comma-separated credit note ids")
-    .transform((text) => [...new Set(text.split(",").map(Number))])
-    .pipe(z.array(z.number().int().max(2147483647)).max(100))
-    .describe("Comma-separated credit note ids, at most 100"),
-})
-
-export const listCreditNotesQuery = pageQuery.extend({
-  limit: documentListLimit,
-  q: searchText
-    .optional()
-    .describe("Every word (3+ characters) must match part of the credit note or invoice number or the customer's code or name"),
-  since: dateOnly.optional().describe("Created on or after this day (UTC), plus every older one still pending: a list's usual window"),
-  status: creditNoteStatus.optional(),
-  type: creditNoteType.optional(),
-  customerId: customerId.optional(),
-  invoiceId: intId.optional(),
-}).refine(...onlySearchesAbove100)
-
-// ─── What an invoice still has to credit: the form's choices ───
-
+// What an invoice still has to credit: the form's choices.
 const creditFigures = z.object({
   quantity,
   subtotal: money,
@@ -146,60 +197,6 @@ export const creditableInvoice = z.object({
     }),
   ),
 })
-
-export const creditableInvoiceQuery = z.object({ invoiceId: intId })
-
-// ─── Bodies ───
-
-const reason = z.string().trim().min(1, "Give a reason").max(500)
-
-const onceEach = <Item extends { invoiceItemId: number | null }>(items: Item[]) => new Set(items.map((item) => item.invoiceItemId)).size === items.length
-
-const goodsReturnFields = z.object({
-  type: z.literal("goodsReturn"),
-  warehouseId: pickedWarehouseId,
-  reason,
-  items: z
-    .array(
-      z.object({
-        invoiceItemId: id,
-        quantity: quantityInput,
-        serialItemIds: z.array(id).max(5000).default([]).describe("The returned units, when the invoice was sold with serial numbers"),
-      }),
-    )
-    .min(1, "Add at least one product")
-    .max(200)
-    .refine(onceEach, "Each invoice line can be credited once per note"),
-  expectedGrandTotal,
-})
-
-const amountOnlyFields = z.object({
-  type: z.literal("amountOnly"),
-  reason,
-  items: z
-    .array(
-      z.object({
-        invoiceItemId: id.nullable().describe("null: the invoice's service charge"),
-        amount: money
-          .refine((value) => value.gt(0), "Must be more than 0")
-          .refine((value) => value.decimalPlaces() <= 2, "At most 2 decimals")
-          .describe("To give back, VAT included"),
-      }),
-    )
-    .min(1, "Add at least one line")
-    .max(200)
-    .refine(onceEach, "Each invoice line can be credited once per note"),
-  expectedGrandTotal,
-})
-
-const invoiceId = id.describe("A finalized invoice whose goods left (or an imported one)")
-
-export const createCreditNoteBody = z.discriminatedUnion("type", [goodsReturnFields.extend({ invoiceId }), amountOnlyFields.extend({ invoiceId })])
-
-// Every field is sent: the lines and the type depend on each other. The invoice never changes.
-export const updateCreditNoteBody = z.discriminatedUnion("type", [goodsReturnFields, amountOnlyFields])
-
-export const cancelCreditNoteBody = z.object({ reason })
 
 export type ListCreditNotesQuery = z.infer<typeof listCreditNotesQuery>
 export type CreateCreditNoteBody = z.infer<typeof createCreditNoteBody>

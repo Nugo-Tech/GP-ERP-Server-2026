@@ -79,7 +79,7 @@ const log = logger.child({ module: "cache" })
 
 export const cache = new Cache(postgresStore, log, env.CACHE_TTL_SECONDS)
 
-/** Deletes expired entries now and then every 10 minutes. Returns a function that stops it. */
+/** Deletes expired entries now, and again every 10 minutes. Returns a function that stops it. */
 export function startCacheCleanup(): () => void {
   const run = () => void cache.deleteExpired().catch((err: unknown) => log.warn({ err }, "cache cleanup failed"))
   run()
