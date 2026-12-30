@@ -20,7 +20,7 @@ export default tseslint.config(
       "no-restricted-imports": ["error", { patterns: [{ group: ["../../*"], message: "Use a #alias for imports outside this module (see package.json → imports)." }] }],
     },
   },
-  // Layering (ARCHITECTURE.md): dependencies point down only — modules → platform → core.
+  // Layering (src/modules/README.md): dependencies point down only — modules → platform → core.
   {
     files: ["src/platform/**/*.ts"],
     rules: {

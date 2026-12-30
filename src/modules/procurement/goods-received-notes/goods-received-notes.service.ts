@@ -18,7 +18,7 @@ import type { ListGoodsReceivedNotesQuery } from "./goods-received-notes.schema.
 // stays editable (goods-received-notes.service.edit.ts) until it is completed, and later deliveries need no second
 // approval. It can be cancelled only while nothing is in stock: goods that moved are corrected by a return.
 // Every write locks the IR row first, then the GRN's.
-// Deliveries imported from the old system (isImported, scripts/import-old-supply.ts) need no serials.
+// Deliveries imported from the old system (isImported) need no serials.
 
 export const SCREEN = "GOODS_RECEIVED_NOTES" satisfies ApprovalScreen
 

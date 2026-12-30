@@ -7,7 +7,7 @@
 | Change | How |
 |---|---|
 | New table with a plain id | `npm run db:migrate -- --name <name>` |
-| New table with a prefixed id (`SUP00001`) | write the id function by hand at the top of the migration (ADDING-A-FEATURE.md 2.2) |
+| New table with a prefixed id (`SUP00001`) | write the id function by hand at the top of the migration (see "A prefixed id" below) |
 | Change to an existing table | write or review the SQL by hand, test it on a throwaway database, apply with `npm run db:deploy` |
 
 - `npm run db:migrate` runs `prisma migrate dev`. If Prisma finds that the database and the migrations disagree, it
@@ -16,6 +16,38 @@
   `npx prisma migrate diff --from-config-datasource --to-schema prisma/schema.prisma --script`.
 - After applying: `npx prisma generate`, so the code sees the new columns.
 - Apply a migration together with the code that uses it. Old code reading a dropped or renamed column fails.
+
+## A prefixed id
+
+The id function must exist before the table, so write the migration without applying it:
+
+```bash
+npx prisma migrate dev --create-only --name add_suppliers
+```
+
+Paste this at the top of its `migration.sql` (the number in `greatest(5, …)` is how many digits the id has at least):
+
+```sql
+-- hand-written: supplier id generator, same pattern as next_user_id() in the init migration.
+-- SUP00001 …; it widens instead of truncating, and numbers are never reused.
+CREATE SEQUENCE "supplier_number_seq" AS bigint;
+
+CREATE FUNCTION next_supplier_id() RETURNS text LANGUAGE sql AS $$
+  SELECT 'SUP' || lpad(n::text, greatest(5, length(n::text)), '0') FROM nextval('supplier_number_seq') AS n
+$$;
+```
+
+Then add the cache trigger at the end of the same file, so the table never exists without it:
+
+```sql
+CREATE TRIGGER "Supplier_notify_change"
+AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON "Supplier"
+FOR EACH STATEMENT EXECUTE FUNCTION notify_change();
+```
+
+Apply it with `npm run db:deploy`, then `npx prisma generate`. The real file is
+`prisma/migrations/20261103090100_add_suppliers/migration.sql`. `--create-only` can also offer to reset the database:
+answer no, as above.
 
 ## Rules
 

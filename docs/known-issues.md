@@ -19,7 +19,7 @@ sends a time without its offset, so each time the app saved was stored 5:30 earl
   used to show them 5:30 late. Also the calendar dates (`@db.Date`) and `changedAtMs`.
 - **Right after the switch:** saved sessions end 5:30 sooner, so some users sign in again, and a product change waiting
   for its 24 hours is synced up to 5:30 sooner.
-- **The old users import** (`npm run old-erp`) compares creation dates, so on `GP-ERP-SYSTEM-PROD` its preview shows
+- **The old users import** compares creation dates, so on `GP-ERP-SYSTEM-PROD` its preview shows
   every user's as 5:30 different.
 
 The rows are left as they are: nothing in a row says which way it was written, so a blanket shift would break the right
@@ -49,4 +49,3 @@ ones.
 - `invoice-report` and `item-report` limit their invoices but not their credit notes.
 - `npm audit` lists problems in tools and in exceljs's zip reader. None is reachable through the API (the server only
   writes Excel files). Prisma's and exceljs's fixes are major versions.
-- The `scripts/import-old-*.ts` scripts are replaced by `old-erp-migration` and unsafe on a migrated database.

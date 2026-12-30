@@ -15,7 +15,6 @@ frontend's sidebar sections, so a screen in `../GP-ERP-Client/src/pages` is easy
 | `admin/` | users, roles, permissions, branches, settings, dropdowns, approvals, countries | who may do what, company settings | [admin](admin/README.md) |
 | `system/` | auth, numbers, events, health | sign-in, document numbers, live updates, health check | [system](system/README.md) |
 | `reports/` | invoice-report, item-report, quotation-report, sales-summary, revenue | figures for management | [reports](reports/README.md) |
-| `old-erp-migration/` | none: a command, not an API | moving the old ERP's data; removed when the old ERP is retired | [old-erp-migration](old-erp-migration/README.md) |
 
 ## How a module is mounted
 

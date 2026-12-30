@@ -590,7 +590,7 @@ enum StockMovementKind {
   issued // on hand −, committed −: a delivery note issued, or a repair completed (its parts used)
   returned // on hand +, available +: an invoice cancelled after its delivery note was issued, or goods returned on an approved credit note
   adjusted // on hand ±, available ±: a stock adjustment
-  imported // on hand +, available +: old-data imports: the opening stock of Main, and of Replacement (scripts/import-old-replacement-stock.ts)
+  imported // on hand +, available +: old-data imports: the opening stock of Main, and of Replacement
   reserved // reserved + in the source, available −: a stock transfer made, edited up or resubmitted
   unreserved // reserved − in the source, available +: a stock transfer edited down, rejected or cancelled
   reservedForInvoice // committed −, reserved + in the source: a transfer line that moves an invoice's stock is made
@@ -1176,7 +1176,7 @@ model Invoice {
   repairReceivedNotes   RepairReceivedNote[]    @relation("RepairReceivedNoteOldInvoice") // items brought in for repair that were sold on it
   troubleshoots         Troubleshoot[]          @relation("TroubleshootOldInvoice") // warranty claims for units sold on it
   paymentReceipts       PaymentReceiptInvoice[]
-  // Imported from the old system (scripts/import-old-invoices.ts): read only. It can't be cancelled here, because its
+  // Imported from the old system: read only. It can't be cancelled here, because its
   // stock and units are as the old system left them.
   isImported            Boolean                 @default(false)
   requestKey            String?                 @unique // the create request's Idempotency-Key, so a repeated create returns this document (platform/http/requestKey.ts)
@@ -1319,7 +1319,7 @@ model DeliveryNote {
   issuedAt            DateTime?          @db.Timestamptz(3) // when the issuer was added
   warehouseId         Int? // issued from (required once issued: DeliveryNote_issued_warehouse_check); Main until step 5c
   warehouse           Warehouse?         @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
-  // Imported from the old system (scripts/import-old-delivery-notes.ts). Its verifier and issuer were names, kept here;
+  // Imported from the old system. Its verifier and issuer were names, kept here;
   // they're linked to users only where a user has that name, so an imported issued note can lack them.
   isImported          Boolean            @default(false)
   oldItemVerifierName String?
@@ -1845,7 +1845,7 @@ model GoodsReceivedNoteDelivery {
   items                 GoodsReceivedNoteDeliveryItem[]
   serialItems           SerialItem[]
   serialItemMovements   SerialItemMovement[]
-  // Recorded in the old system (scripts/import-old-supply.ts): its goods were put in stock there, so its serial-tracked
+  // Recorded in the old system: its goods were put in stock there, so its serial-tracked
   // units aren't asked for serials here (adding them would count the stock twice).
   isImported            Boolean                         @default(false)
   stockedAt             DateTime?                       @db.Timestamptz(3) // when its goods went into stock; null while only entered

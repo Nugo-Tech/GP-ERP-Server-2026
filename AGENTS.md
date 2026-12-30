@@ -3,9 +3,10 @@
 Backend for the GP ERP web app (frontend: sibling folder `../GP-ERP-Client`). Read this file before changing anything. Deeper
 docs: `src/modules/README.md` (the areas, the fixed file names, rules between modules, where to start debugging), each
 area's `README.md` (its modules, document statuses, where stock and money change), `README.md` (quick start, access
-control, caching, errors) and `ADDING-A-FEATURE.md` (a whole feature, both repos, with code).
+control, caching, errors, adding an API).
 `docs/` holds what's easy to forget: column defaults and ids, migrations, automatic behaviour, logging, known issues,
-and a build plan per screen (`docs/screens/`). Add to it when you set up something that happens on its own.
+and the decisions behind the documents (`docs/decisions/`). `docs/plans/` and `docs/screens/`, named here and in code
+comments, are the original developer's local notes and are not in the repo. Add to `docs/` when you set up something that happens on its own.
 Read the relevant section there instead of guessing.
 
 ## Principles of this ERP (mandatory, read first)
@@ -182,7 +183,7 @@ errors, tests and comments, and how to refactor without changing behaviour. Ever
 
 ## New feature checklist
 
-Step-by-step walkthrough with code for every file, backend and frontend: `ADDING-A-FEATURE.md` (Suppliers example).
+The steps with code: `README.md` → "Adding an API"; the migration: `docs/migrations.md`.
 Report each item as done or not done. A feature isn't finished until all of them are.
 
 1. Model with the audit columns → `npm run db:migrate`.

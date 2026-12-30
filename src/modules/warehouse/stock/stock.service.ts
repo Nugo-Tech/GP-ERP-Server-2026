@@ -341,7 +341,7 @@ export const unissue = (tx: Tx, warehouseId: number, changes: readonly StockChan
 export const adjust = (tx: Tx, warehouseId: number, changes: readonly StockChange[], source: StockMovementSource, actor: Actor) =>
   move(tx, "adjusted", warehouseId, changes, source, actor)
 
-/** Stock moved over from the old system (scripts/import-old-*.ts): on hand and available go up, with no user and no document. */
+/** Stock moved over from the old system: on hand and available go up, with no user and no document. */
 export const importStock = (tx: Tx, warehouseId: number, changes: readonly StockChange[], source: StockMovementSource) =>
   move(tx, "imported", warehouseId, changes, source, null)
 
