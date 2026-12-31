@@ -4,6 +4,7 @@ import { startCacheCleanup } from "#cache/cache.js"
 import { logger } from "#core/logger.js"
 import { startProductSync } from "#modules/master-data/product-sync/product-sync.scheduler.js"
 import { startQuotationExpiry } from "#modules/sales/quotations/quotations.service.expiry.js"
+import { startSchedules } from "#modules/system/schedules/schedules.service.js"
 
 let app: App
 try {
@@ -13,6 +14,7 @@ try {
   // Repeating jobs. Here, not in buildApp, so tests and scripts that build the app don't run them.
   startQuotationExpiry()
   startProductSync()
+  startSchedules()
   startCacheCleanup()
 } catch (err) {
   // Usually Postgres unreachable or wrong credentials in .env (DATABASE_URL).

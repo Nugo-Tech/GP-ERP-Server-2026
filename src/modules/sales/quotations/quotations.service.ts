@@ -8,6 +8,7 @@ import type { PermissionKey } from "#security/permissions.js"
 import { dropdownUsers, isDropdownUser } from "#modules/admin/dropdowns/dropdowns.service.js"
 import { nextDocumentNumber } from "#modules/system/numbers/numbers.service.js"
 import { getSettings, today, type Settings } from "#modules/admin/settings/settings.service.js"
+import { activateCustomer } from "#modules/master-data/customers/customers.service.activity.js"
 import { calculateAmounts, checkExpectedTotal, fromHundredths, toHundredths } from "#money/cents.js"
 import { CALCULATION_VERSION, lineVatRate } from "#money/documentAmounts.js"
 import { roundMoney } from "#money/lineAmounts.js"
@@ -311,7 +312,7 @@ export async function updateQuotation(
 
     const modified = { modifiedBy: actor.id, modifiedAt: new Date() }
     if (newContent) await replaceLines(tx, id, newContent.lines, modified)
-    await tx.quotation.update({
+    const { customerId } = await tx.quotation.update({
       where: { id },
       data: {
         ...changes,
@@ -322,6 +323,8 @@ export async function updateQuotation(
         ...modified,
       },
     })
+    const isConfirming = after.status !== before.status && (after.status === "paymentConfirmed" || after.status === "creditConfirmed")
+    if (isConfirming) await activateCustomer(tx, customerId)
   })
   return getQuotation(id)
 }

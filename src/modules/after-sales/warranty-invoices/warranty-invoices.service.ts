@@ -7,6 +7,7 @@ import type { LineAmounts } from "#money/lineAmounts.js"
 import type { Actor } from "#security/auth.plugin.js"
 import type { PermissionKey } from "#security/permissions.js"
 import { getSettings, today } from "#modules/admin/settings/settings.service.js"
+import { activateCustomer } from "#modules/master-data/customers/customers.service.activity.js"
 import { nextDocumentNumber } from "#modules/system/numbers/numbers.service.js"
 import { assertPayment } from "#modules/sales/invoices/invoices.rules.js"
 import type { ScanSerialBody } from "#modules/sales/invoices/invoices.schema.js"
@@ -356,10 +357,11 @@ export async function confirmWarrantyInvoice(id: number, kind: "payment" | "cred
     if (problem) throw new ConfirmationMismatchError(problem)
 
     const now = new Date()
-    await tx.invoice.update({
+    const { customerId } = await tx.invoice.update({
       where: { id },
       data: { status: `${kind}Confirmed`, confirmedBy: actor.id, confirmedAt: now, modifiedBy: actor.id, modifiedAt: now },
     })
+    await activateCustomer(tx, customerId)
     await recordClaimStep(tx, claim, `${kind}Confirmed`, claim.status, actor, invoice.draftNumber)
   })
   return getWarrantyInvoice(id)

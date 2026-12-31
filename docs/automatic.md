@@ -33,6 +33,15 @@ start, then every 24 hours.
 |---|---|---|
 | Old quotations | `src/modules/sales/quotations/quotations.service.expiry.ts` | An **active** quotation whose quotation date is over 3 months ago and that no person changed in 3 months (a change with no user, by the import or a migration, doesn't count) becomes `autoCancelled`, recorded as System Bot (`system@gundapower.com`). Confirmed ones (payment or credit) are never touched: a person invoices or cancels them. Reopening (QUOTATIONS.REOPEN) or any edit sets `modifiedAt`, which gives it another 3 months. Its `quotation_change` trigger tells open clients |
 
+## At midnight
+
+`src/modules/system/schedules/` (`startSchedules`), started by `src/server.ts`, at midnight in the company's timezone. Not
+run at server start; a midnight missed while the server was down is caught up by the next one.
+
+| What | Where | Effect |
+|---|---|---|
+| Customer status | `updateCustomerActivity` in `src/modules/master-data/customers/customers.service.activity.ts` | An active customer without a finalized invoice (sales, repair or warranty) in the last `ACTIVE_DAYS` days becomes inactive, and an inactive one with such an invoice becomes active. Between midnights, confirming a payment or credit makes the customer active at once (`activateCustomer`); undoing it is corrected here |
+
 ## Product sync with Contentful
 
 `src/modules/master-data/product-sync/`. One way: Contentful → ERP; it never writes to Contentful. Two places in the database:

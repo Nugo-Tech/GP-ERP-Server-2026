@@ -6,6 +6,7 @@
 | `events/` | `/api/v1/events` | `app/liveEvents.ts` | the one live stream (server-sent events) every open screen listens to |
 | `health/` | `/api/v1/health` | none | `db` status (`ok`, `down`) |
 | `numbers/` | none | none | `nextDocumentNumber(tx, type, branchId, { draft })`: every document's number |
+| `schedules/` | none | none | `startSchedules()`: the jobs that run at midnight, company time |
 
 No stock or money here.
 

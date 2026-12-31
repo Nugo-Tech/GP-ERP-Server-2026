@@ -29,7 +29,7 @@ The row Prisma returns from `create` already contains them, so the API response 
 
 | Column | Set by | Meaning |
 |---|---|---|
-| `Customer.isActive` | invoices / a schedule (not built yet) | last invoice within a year (default `true`) |
+| `Customer.isActive` | the midnight schedule (`modules/system/schedules`), and confirming a payment or credit | a finalized invoice in the last `ACTIVE_DAYS` days (`customers.service.activity.ts`; default `true`) |
 | `Customer.isDormant` | nothing | not used: a customer is only active or inactive (default `false`) |
 | `Customer.lastInvoiceDate` | invoices (not built yet) | `NULL` until the first invoice |
 | `Customer.totalInvoices` | invoices (not built yet) | `0` until the first invoice |

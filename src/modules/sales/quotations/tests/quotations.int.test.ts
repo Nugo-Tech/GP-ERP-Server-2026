@@ -182,6 +182,17 @@ describe("quotations", () => {
     expect(await db.quotation.findUniqueOrThrow({ where: { id } })).toMatchObject({ status: "paymentConfirmed", cancelReason: null })
   })
 
+  it("makes an inactive customer active when payment or credit is confirmed", async () => {
+    const isActive = async () => (await db.customer.findUniqueOrThrow({ where: { id: customerId } })).isActive
+    for (const status of ["paymentConfirmed", "creditConfirmed"]) {
+      await db.customer.update({ where: { id: customerId }, data: { isActive: false } })
+      const id = (await create(user, { customerId, items: [{ productId, quantity: 1 }] })).json().id as number
+      expect(await isActive()).toBe(false)
+      expect((await patch(user, id, { status })).statusCode).toBe(200)
+      expect(await isActive()).toBe(true)
+    }
+  })
+
   it("remembers the confirmation a cancelled quotation had", async () => {
     expect((await patch(user, id, { status: "cancelled", cancelReason: " Customer bought elsewhere " })).json()).toMatchObject({
       status: "cancelledAfterPayment",

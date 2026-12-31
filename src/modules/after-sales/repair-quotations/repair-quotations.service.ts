@@ -6,6 +6,7 @@ import { documentMadeWith } from "#http/requestKey.js"
 import type { Actor } from "#security/auth.plugin.js"
 import type { PermissionKey } from "#security/permissions.js"
 import { getSettings, today } from "#modules/admin/settings/settings.service.js"
+import { activateCustomer } from "#modules/master-data/customers/customers.service.activity.js"
 import { nextDocumentNumber } from "#modules/system/numbers/numbers.service.js"
 import { sameGoods } from "#modules/sales/invoices/invoices.rules.js"
 import { assertActiveCustomer } from "#modules/sales/invoices/invoices.service.js"
@@ -300,10 +301,11 @@ export async function confirmRepairQuotation(id: number, kind: "payment" | "cred
     if (!sameGoods(lines, await partsOf(tx, repair.id))) throw new PartsChangedError(repair.repairNumber, quotation.quotationNumber, false)
 
     const now = new Date()
-    await tx.quotation.update({
+    const { customerId } = await tx.quotation.update({
       where: { id },
       data: { status: `${kind}Confirmed`, confirmedById: actor.id, confirmedAt: now, modifiedBy: actor.id, modifiedAt: now },
     })
+    await activateCustomer(tx, customerId)
     await recordStep(tx, job, kind === "payment" ? "quotationPaymentConfirmed" : "quotationCreditConfirmed", actor)
   })
   return getRepairQuotation(id)
