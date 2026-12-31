@@ -1,5 +1,6 @@
 import "dotenv/config"
 import { z } from "zod"
+import { unsafeSettings } from "./production.js"
 
 // Infrastructure config, read once at boot. Business settings (currency, country, timezone) live in the DB — see modules/admin/settings.
 const schema = z.object({
@@ -16,6 +17,12 @@ const schema = z.object({
   // DigitalOcean App Platform. Set it only when the host overwrites what a client sends in it.
   CLIENT_IP_HEADER: z.string().toLowerCase().optional(),
   DATABASE_URL: z.url(),
+  // The database's CA certificate (PEM), for a managed database that signs its own. Empty: DATABASE_URL alone decides.
+  DATABASE_CA_CERT: z.string().optional(),
+  // The most connections this server opens: these two and one for live updates. During a deploy the old and the new
+  // server both run, so twice the sum must fit in what the database allows.
+  DATABASE_POOL_MAX: z.coerce.number().int().positive().default(10),
+  CACHE_POOL_MAX: z.coerce.number().int().positive().default(5),
   // Comma-separated origins allowed to call the API with the session cookie
   CORS_ORIGIN: z.string().default("http://localhost:5173"),
   PRISMA_LOG_QUERIES: z.stringbool().default(false),
@@ -70,6 +77,12 @@ const schema = z.object({
 const parsed = schema.safeParse(process.env)
 if (!parsed.success) {
   console.error("Invalid environment configuration:\n" + z.prettifyError(parsed.error))
+  process.exit(1)
+}
+
+const problems = unsafeSettings(parsed.data)
+if (problems.length > 0) {
+  console.error("Unsafe environment configuration:\n" + problems.map((problem) => `✖ ${problem}`).join("\n"))
   process.exit(1)
 }
 

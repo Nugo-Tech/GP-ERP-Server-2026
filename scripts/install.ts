@@ -7,6 +7,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { readFileSync, readdirSync } from "node:fs"
 import path from "node:path"
 import pg from "pg"
+import { connectionConfig } from "#core/connection.js"
 
 const root = path.resolve(import.meta.dirname, "..")
 const migrationsDir = path.join(root, "prisma/migrations")
@@ -20,7 +21,7 @@ if (!url) {
   process.exit(1)
 }
 
-const client = new pg.Client({ connectionString: url })
+const client = new pg.Client(connectionConfig(url, process.env.DATABASE_CA_CERT))
 await client.connect()
 try {
   const { rows } = await client.query<{ count: string }>(

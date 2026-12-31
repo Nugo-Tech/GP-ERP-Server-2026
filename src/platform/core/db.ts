@@ -1,6 +1,7 @@
 import { PrismaPg } from "@prisma/adapter-pg"
 import { Prisma, PrismaClient } from "#generated/prisma/client.js"
 import { env } from "#config/env.js"
+import { connectionConfig } from "./connection.js"
 import { logger } from "./logger.js"
 
 // The Prisma client. Import it wherever you need the database:  import { db } from "#core/db.js"
@@ -9,7 +10,11 @@ export const db = new PrismaClient({
   // The adapter sends a Date as UTC text without its offset, and drops the offset of a time it reads. Both are right
   // only when the session's time zone is UTC, whatever the server's, the database's or the user's default is. A query
   // that needs the company's day names its time zone (`AT TIME ZONE ${timezone}`).
-  adapter: new PrismaPg({ connectionString: env.DATABASE_URL, options: "-c TimeZone=UTC" }),
+  adapter: new PrismaPg({
+    ...connectionConfig(env.DATABASE_URL, env.DATABASE_CA_CERT),
+    max: env.DATABASE_POOL_MAX,
+    options: "-c TimeZone=UTC",
+  }),
   log: [{ emit: "event", level: "query" }],
   // Secrets are never loaded by accident; ask explicitly with `omit: { passwordHash: false }`.
   omit: { user: { passwordHash: true } },

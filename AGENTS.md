@@ -112,7 +112,7 @@ The company's data was lost once by an agent's delete. It must never happen agai
 
 ## Stack
 
-Node 24 · TypeScript (strict, ESM) · Fastify 5 · zod 4 (`fastify-type-provider-zod`) · Prisma 7 (`@prisma/adapter-pg`)
+Node 26 (LTS versions only) · TypeScript (strict, ESM) · Fastify 5 · zod 4 (`fastify-type-provider-zod`) · Prisma 7 (`@prisma/adapter-pg`)
 · PostgreSQL (also the cache) · pino · Vitest. Package manager: **npm**.
 
 ## Commands

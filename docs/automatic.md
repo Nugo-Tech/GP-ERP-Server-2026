@@ -6,7 +6,7 @@ Things that run without anyone calling them. If something "just works", it's pro
 
 | What | Where | Effect |
 |---|---|---|
-| Environment check | `src/config/env.ts` | Every variable is validated; a missing or wrong one stops the server with a message |
+| Environment check | `src/config/env.ts` | Every variable is validated; a missing or wrong one stops the server with a message, and so does an unsafe one on staging or in production (`src/config/production.ts`) |
 | Database connection | `src/platform/core/connections.plugin.ts` | Required: the server doesn't start without Postgres |
 | Permission sync | `src/platform/security/permissions-sync.plugin.ts` | Creates a `Permission` row for every code in `permissions.ts` and updates changed descriptions |
 | Routes | `src/app.ts` | Every `src/modules/<area>/<name>/<name>.routes.ts` is mounted at `/api/v1/<name>` (or its `urlPrefix`) |
@@ -149,7 +149,8 @@ Postgres sequences (`quotation_number_seq`, …) remain only for the old-data im
 - `startCacheCleanup` (`src/platform/cache/cache.ts`, started by `src/server.ts`) deletes expired entries every 10 minutes.
 - If they can't be read, responses are built from the tables and the log warns `cache read failed`. Nobody is signed out:
   sessions aren't cached.
-- Each server uses up to 5 connections for the cache, besides Prisma's pool (10) and the listener (1).
+- Each server uses up to `CACHE_POOL_MAX` connections for the cache (default 5), besides Prisma's pool
+  (`DATABASE_POOL_MAX`, default 10) and the listener (1).
 - To clear the whole cache by hand: `INSERT INTO cache.table_version VALUES ('*', 1) ON CONFLICT ("table") DO UPDATE
   SET version = table_version.version + 1;`
 

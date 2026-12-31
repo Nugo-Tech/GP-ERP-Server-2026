@@ -2,6 +2,7 @@ import { EventEmitter } from "node:events"
 import fp from "fastify-plugin"
 import pg from "pg"
 import { env } from "#config/env.js"
+import { connectionConfig } from "#core/connection.js"
 import { cache } from "./cache.js"
 
 // Keeps the cache in sync with the database, and passes on the other Postgres notifications modules ask for.
@@ -75,7 +76,7 @@ export default fp(
     }
 
     const connect = async (isReconnect: boolean) => {
-      const next = new pg.Client({ connectionString: env.DATABASE_URL })
+      const next = new pg.Client(connectionConfig(env.DATABASE_URL, env.DATABASE_CA_CERT))
       next.on("notification", (msg) => {
         if (!msg.payload) return
         if (msg.channel === DB_CHANGE_CHANNEL) void onChange(msg.payload)

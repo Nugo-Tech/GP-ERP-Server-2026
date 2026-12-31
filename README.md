@@ -36,9 +36,11 @@ the Actor, live updates and what is not built yet in **[AGENTS.md](AGENTS.md)**.
 src/
 ├─ server.ts                entry point (starts the HTTP server)
 ├─ app.ts                   app setup: platform plugins in order, then every module under /api/v1
-├─ config/env.ts            .env validated with zod (server refuses to start on bad config)
+├─ config/                  env.ts (.env validated with zod: the server refuses to start on bad config)
+│                           production.ts (the settings that are unsafe once deployed)
 ├─ platform/                HOW the app works — configure it per route, rarely edit it
-│  ├─ core/                 db.ts (Prisma) · cache-db.ts (the cache's connections) · logger.ts · connections.plugin.ts
+│  ├─ core/                 db.ts (Prisma) · connection.ts (pg settings) · cache-db.ts (the cache's connections)
+│  │                        logger.ts · connections.plugin.ts
 │  ├─ cache/                cache.ts (remember) · cache.store.ts (its SQL) · route-cache.plugin.ts (config.cache) · db-events.plugin.ts (NOTIFY → invalidate, listenTo)
 │  ├─ http/                 api-version.ts · errors.ts · pagination.ts · fields.ts (money, bigintNumber, idParams)
 │  │                        event-stream.ts (server-sent events) · error-handler.plugin.ts · swagger.plugin.ts (/docs)
@@ -341,6 +343,22 @@ unit carries its `warehouseId`.
 - Every decision is an `Approval` row (screen, document id, approved/rejected, reason, automatic, who and when), appended and never edited, so a document that is rejected, resubmitted and approved keeps both decisions. A rejection always has a reason (`Approval_reason_check`).
 - Each screen keeps its own status (`pending → approved | rejected`) and its own approve and reject routes. The service gives it `isApprovalRequired(screen)`, `recordApproval(tx, …)` (in the transaction that changes the status, after a state-guarded update), `listApprovals(screen, id)` for its detail response, and the `rejectBody` / `approvalList` schemas. When approval is off, a document is saved as approved with an automatic `Approval` row. Steps to add a screen: the comment at the top of `approvals.rules.ts`.
 - Store timestamps in UTC. Use `timezone` only for display, reports and business-day boundaries.
+
+## Deploying on DigitalOcean App Platform
+
+- Build `npm run build`, run `npm start`, health check `/api/v1/health`. Run **one** instance: login limits are in memory
+  and every server runs the background jobs.
+- Set `NODE_ENV=production`, `APP_ENV=production` (or `staging`), `COOKIE_SECURE=true`, `CORS_ORIGIN=https://…` without a
+  path or a `/` at the end (the server refuses to start otherwise), `CLIENT_IP_HEADER=do-connecting-ip`,
+  `LOG_LEVEL=info` and the `R2_*` variables.
+- Database: `DATABASE_URL` (the direct connection: a transaction-mode pool breaks live updates),
+  `DATABASE_CA_CERT=${<database>.CA_CERT}`, and on a 1 GB database `DATABASE_POOL_MAX=5` and `CACHE_POOL_MAX=3`.
+- Serve the client from the same domain and route `/api` here with the path prefix preserved.
+- Run `npm run db:deploy` before a release's new code starts, as a pre-deploy job. The build needs the `devDependencies`,
+  so don't set `NPM_CONFIG_PRODUCTION=true`. They are removed after it; `prisma` is a normal dependency because
+  `db:deploy` needs it then. `db:install` and `db:seed` use `tsx`, which is removed: run them from a developer's machine.
+- Keep the server and its database in the same region: every query waits for the distance between them, and a cache
+  connection that takes over 2 seconds is given up.
 
 ## Debugging
 
