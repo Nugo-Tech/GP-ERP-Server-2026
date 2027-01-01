@@ -7,7 +7,6 @@ import type { LineAmounts } from "#money/lineAmounts.js"
 import type { Actor } from "#security/auth.plugin.js"
 import type { PermissionKey } from "#security/permissions.js"
 import { getSettings, today } from "#modules/admin/settings/settings.service.js"
-import { activateCustomer } from "#modules/master-data/customers/customers.service.activity.js"
 import { nextDocumentNumber } from "#modules/system/numbers/numbers.service.js"
 import { cancelledStatusOf, openQuotationStatuses } from "#modules/sales/quotations/quotations.rules.js"
 import { assertInvoicesCancelled, assertValidUntil } from "#modules/sales/quotations/quotations.service.js"
@@ -260,11 +259,10 @@ export async function confirmWarrantyQuotation(id: number, kind: "payment" | "cr
     if (quotation.grandTotal.isZero()) throw new ConfirmationMismatchError("It is 0.00, so there's nothing to pay: make its invoice")
 
     const now = new Date()
-    const { customerId } = await tx.quotation.update({
+    await tx.quotation.update({
       where: { id },
       data: { status: `${kind}Confirmed`, confirmedById: actor.id, confirmedAt: now, modifiedBy: actor.id, modifiedAt: now },
     })
-    await activateCustomer(tx, customerId)
     const action = kind === "payment" ? "quotationPaymentConfirmed" : "quotationCreditConfirmed"
     await recordClaimStep(tx, claim, action, claim.status, actor, quotation.quotationNumber)
   })

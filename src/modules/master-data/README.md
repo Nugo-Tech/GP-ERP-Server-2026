@@ -32,9 +32,12 @@ of the three sends a live event when a row changes (`<name>.events.ts`).
   `POST …/:adjustmentId/approve` (`STOCK_ADJUSTMENTS.APPROVE`), `…/reject` with a reason (`STOCK_ADJUSTMENTS.REJECT`),
   `…/cancel` (`PRODUCTS.ADJUST_STOCK`, only who asked). Each answers `{ adjustment, approvals, product }`.
 - A product holding stock can't be deleted (`409 PRODUCT_HAS_STOCK`); a category used by active products can't either.
-- A customer is only active (a finalized invoice in the last `ACTIVE_DAYS` days) or inactive. The system sets it: every
-  midnight for everyone, and at once when a payment or credit is confirmed (`customers.service.activity.ts`).
-  `lastInvoiceDate` and `totalInvoices` are only set by the old ERP's import so far. A customer's sales person is
+- A customer is only active (a finalized sales invoice in the last `ACTIVE_DAYS` days, or
+  created in the last `NEW_CUSTOMER_MONTHS` months) or inactive. The system sets it: every
+  midnight for everyone, and at once when payment or credit is confirmed on a sales quotation
+  (`customers.service.activity.ts`).
+  `lastInvoiceDate` and `totalInvoices` are counted again when one of their sales invoices is finalized, or cancelled
+  after it was finalized (`updateCustomerInvoiceTotals`). A customer's sales person is
   one of the `SALES_PERSON` dropdown (Admin → Dropdowns).
 - Product images go straight from the browser to Cloudflare R2 (`products.images.ts` gives a signed upload URL).
 - `GET`/`PUT /products/:id/accessories` (what comes in each product's box) use the product's keys, on purpose.

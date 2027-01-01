@@ -44,6 +44,7 @@ export const PERMISSIONS = {
     EDIT: "Rename and restore warehouses",
     DELETE: "Delete warehouses",
   },
+  SMS: { VIEW: "Open the SMS screen and send transactional and promotional SMS (each message costs money)" },
   DASHBOARD: { VIEW: "Open the dashboard" },
   PRODUCTS: {
     VIEW: "View products",

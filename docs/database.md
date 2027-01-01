@@ -29,10 +29,10 @@ The row Prisma returns from `create` already contains them, so the API response 
 
 | Column | Set by | Meaning |
 |---|---|---|
-| `Customer.isActive` | the midnight schedule (`modules/system/schedules`), and confirming a payment or credit | a finalized invoice in the last `ACTIVE_DAYS` days (`customers.service.activity.ts`; default `true`) |
+| `Customer.isActive` | the midnight schedule (`modules/system/schedules`), and confirming payment or credit on a sales quotation | a finalized sales invoice in the last `ACTIVE_DAYS` days, or a new customer (`customers.service.activity.ts`; default `true`) |
 | `Customer.isDormant` | nothing | not used: a customer is only active or inactive (default `false`) |
-| `Customer.lastInvoiceDate` | invoices (not built yet) | `NULL` until the first invoice |
-| `Customer.totalInvoices` | invoices (not built yet) | `0` until the first invoice |
+| `Customer.lastInvoiceDate` | finalizing a sales invoice, or cancelling a finalized one | `NULL` until the first invoice |
+| `Customer.totalInvoices` | finalizing a sales invoice, or cancelling a finalized one | `0` until the first invoice |
 | `Role.isSystem` | migration `20261103150000_system_role` and the seed | `true` only on Super Admin ([automatic.md](automatic.md#permissions)) |
 | `Role.parentRoleId` | migration `20261109150000_role_hierarchy` for existing roles; then the role's creator | the managing role; `NULL` only on Super Admin |
 | `GoodsReceivedNoteDelivery.stockedAt` | the GRN service, when the delivery's goods go into stock (mark partially completed, or a delivery added after it) | `NULL` while only entered on a draft |

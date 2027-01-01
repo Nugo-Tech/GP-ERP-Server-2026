@@ -251,6 +251,8 @@ describe("invoices", () => {
     expect((await db.deliveryNote.findFirstOrThrow({ where: { invoiceId: id } })).branchId).toBe(branchId) // the finalizer's
     const edit = await app.inject({ method: "PATCH", url: `/api/v1/invoices/${id}`, headers: { cookie: user.cookie }, payload: { notes: "x" } })
     expect(edit.json().error.code).toBe("INVOICE_NOT_DRAFT")
+    const { finalizedAt } = await db.invoice.findUniqueOrThrow({ where: { id } })
+    expect(await db.customer.findUniqueOrThrow({ where: { id: customerId } })).toMatchObject({ totalInvoices: 1, lastInvoiceDate: finalizedAt })
   })
 
   it("refuses to cancel a finalized invoice while its delivery note isn't cancelled", async () => {
@@ -295,6 +297,7 @@ describe("invoices", () => {
     const res = await post(user, `/${id}/cancel`, { reason: "Test" })
     expect(res.statusCode).toBe(200)
     expect(res.json().status).toBe("cancelledAfterFinalized")
+    expect(await db.customer.findUniqueOrThrow({ where: { id: customerId } })).toMatchObject({ totalInvoices: 0, lastInvoiceDate: null })
     expect(await stock()).toEqual({ stockAvailable: 5, stockCommitted: 0, inMain: 5 })
     expect(await checkStock([productId])).toEqual([])
     expect((await db.quotation.findUniqueOrThrow({ where: { id: quotationId } })).status).toBe("invoiceCreated")

@@ -13,7 +13,7 @@ frontend's sidebar sections, so a screen in `../GP-ERP-Client/src/pages` is easy
 | `warehouse/` | stock, stock-transfers, serial-items, warehouses | where goods are and how many | [warehouse](warehouse/README.md) |
 | `after-sales/` | repair-received-notes, repairs, repair-quotations, repair-invoices, troubleshoots, warranty-quotations, warranty-invoices | repairs and warranty replacements | [after-sales](after-sales/README.md) |
 | `admin/` | users, roles, permissions, branches, settings, dropdowns, approvals, countries | who may do what, company settings | [admin](admin/README.md) |
-| `system/` | auth, numbers, events, health, schedules | sign-in, document numbers, live updates, health check, midnight jobs | [system](system/README.md) |
+| `system/` | auth, numbers, events, health, schedules, sms | sign-in, document numbers, live updates, health check, midnight jobs, sending SMS | [system](system/README.md) |
 | `reports/` | invoice-report, item-report, quotation-report, sales-summary, revenue | figures for management | [reports](reports/README.md) |
 
 ## How a module is mounted
@@ -87,7 +87,8 @@ The ones taking a `tx` run inside the caller's transaction.
 | `receive`, `commit`, `release`, `issue`, `returnIssued`, `adjust`, `unissue`, and for transfers `reserve`, `unreserve`, `reserveForInvoice`, `unreserveForInvoice`, `send`, `receiveTransfer`, `receiveForInvoice` (tx, …): the only way stock figures change, each writing a `StockMovement` | `warehouse/stock` | products (adjustments), invoices, delivery-notes, goods-received-notes, stock-transfers, repairs; warranty-invoices through `invoices.service.stock.ts` |
 | `invoiceStockOnTransfers(tx, invoiceId)`: an invoice's committed stock that is on stock transfers | `warehouse/stock-transfers` | invoices (cancel), delivery-notes (verify, issue) |
 | `registerUnits`, `removeUnits`, `stockWithoutSerial` (tx, …) and every rule about serial units | `warehouse/serial-items` (`serial-items.service.units.ts`) | products, goods-received-notes, invoices, delivery-notes, repairs |
-| `activateCustomer(tx, id)`: an inactive customer becomes active when their payment or credit is confirmed | `master-data/customers` (`customers.service.activity.ts`) | quotations, repair-quotations, repair-invoices, warranty-quotations, warranty-invoices |
+| `activateCustomer(tx, id)`: an inactive customer becomes active when payment or credit is confirmed on their sales quotation | `master-data/customers` (`customers.service.activity.ts`) | quotations |
+| `updateCustomerInvoiceTotals(tx, id)`: a customer's invoice count and last invoice date, counted again | `master-data/customers` (`customers.service.activity.ts`) | invoices (finalize, cancel) |
 | `nextDocumentNumber(tx, type, branchId, { draft })` | `system/numbers` | every document |
 | `readRequestKey()`, `documentMadeWith(tx, table, key)`: every document create takes `Idempotency-Key`, so a repeated create returns the first document | `platform/http/requestKey.ts` | every document create |
 | `referenceNumbers()`, `assertReferencesFit()`: the old invoice and unit an after-sales document is about | `sales/quotations` (`quotations.service.references.ts`) | repair-received-notes, troubleshoots |

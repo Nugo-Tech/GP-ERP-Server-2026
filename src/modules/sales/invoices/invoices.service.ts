@@ -8,6 +8,7 @@ import type { Actor } from "#security/auth.plugin.js"
 import { listApprovals } from "#modules/admin/approvals/approvals.service.js"
 import { dropdownUsers, isDropdownUser } from "#modules/admin/dropdowns/dropdowns.service.js"
 import { getSettings, today } from "#modules/admin/settings/settings.service.js"
+import { updateCustomerInvoiceTotals } from "#modules/master-data/customers/customers.service.activity.js"
 import { liveCreditNoteStatuses } from "#modules/sales/credit-notes/credit-notes.rules.js"
 import { RepairQuotationError, WarrantyQuotationError } from "#modules/sales/quotations/quotations.errors.js"
 import { nextDocumentNumber } from "#modules/system/numbers/numbers.service.js"
@@ -421,11 +422,12 @@ export async function finalizeInvoice(id: number, actor: Actor) {
     }
 
     const now = new Date()
-    await tx.invoice.update({
+    const { customerId } = await tx.invoice.update({
       where: { id },
       data: { status: "finalized", invoiceNumber, finalizedBy: actor.id, finalizedAt: now, modifiedBy: actor.id, modifiedAt: now },
     })
     await createDeliveryNote(tx, id, actor)
+    await updateCustomerInvoiceTotals(tx, customerId)
   })
   return getInvoice(id)
 }

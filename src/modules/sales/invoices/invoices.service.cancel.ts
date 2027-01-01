@@ -4,6 +4,7 @@ import { ForbiddenError } from "#http/errors.js"
 import type { Actor } from "#security/auth.plugin.js"
 import type { PermissionKey } from "#security/permissions.js"
 import { isApprovalRequired, recordApproval } from "#modules/admin/approvals/approvals.service.js"
+import { updateCustomerInvoiceTotals } from "#modules/master-data/customers/customers.service.activity.js"
 import {
   DeliveryNoteNotCancelledError,
   InvoiceCancelledError,
@@ -60,7 +61,7 @@ async function lockInvoiceForCancel(tx: Prisma.TransactionClient, id: number) {
 async function cancelLockedInvoice(tx: Prisma.TransactionClient, id: number, invoice: LockedInvoice, reason: string, actor: Actor) {
   await cancelSaleStock(tx, id, invoice, actor)
   const now = new Date()
-  await tx.invoice.update({
+  const { customerId } = await tx.invoice.update({
     where: { id },
     data: {
       status: cancelledStatusOf(invoice.status),
@@ -71,6 +72,7 @@ async function cancelLockedInvoice(tx: Prisma.TransactionClient, id: number, inv
       modifiedAt: now,
     },
   })
+  if (invoice.status === "finalized") await updateCustomerInvoiceTotals(tx, customerId)
 }
 
 async function requestCancel(tx: Prisma.TransactionClient, id: number, reason: string, actor: Actor) {

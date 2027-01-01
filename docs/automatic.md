@@ -40,7 +40,7 @@ run at server start; a midnight missed while the server was down is caught up by
 
 | What | Where | Effect |
 |---|---|---|
-| Customer status | `updateCustomerActivity` in `src/modules/master-data/customers/customers.service.activity.ts` | An active customer without a finalized invoice (sales, repair or warranty) in the last `ACTIVE_DAYS` days becomes inactive, and an inactive one with such an invoice becomes active. Between midnights, confirming a payment or credit makes the customer active at once (`activateCustomer`); undoing it is corrected here |
+| Customer status | `updateCustomerActivity` in `src/modules/master-data/customers/customers.service.activity.ts` | A customer with a finalized sales invoice in the last `ACTIVE_DAYS` days, or created in the last `NEW_CUSTOMER_MONTHS` months, becomes active; every other becomes inactive. Repair and warranty invoices don't count. Between midnights, confirming payment or credit on a sales quotation makes the customer active at once (`activateCustomer`); undoing it is corrected here |
 
 ## Product sync with Contentful
 

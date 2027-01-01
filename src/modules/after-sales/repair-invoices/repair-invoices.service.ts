@@ -14,7 +14,6 @@ import { assertNoOpenQuotation, markInvoiced, quotationToInvoice, quotedPartLine
 import { RepairStatusError } from "#modules/after-sales/repairs/repairs.errors.js"
 import { heldPickWhere } from "#modules/after-sales/repairs/repairs.service.parts.js"
 import { getSettings, today } from "#modules/admin/settings/settings.service.js"
-import { activateCustomer } from "#modules/master-data/customers/customers.service.activity.js"
 import { ConfirmationMismatchError, RepairInvoiceExistsError, RepairInvoiceStatusError } from "./repair-invoices.errors.js"
 import { ALLOWED_FROM, canFinalize, confirmationProblem, lacksMethod, OPEN_STATUSES, repairInvoiceTotals, type PartPrice } from "./repair-invoices.rules.js"
 import { findLiveInvoice, lockJob, recordJobStep, type Job, type Tx } from "./repair-invoices.service.jobs.js"
@@ -322,11 +321,10 @@ export async function confirmRepairInvoice(id: number, kind: "payment" | "credit
     if (problem) throw new ConfirmationMismatchError(problem)
 
     const now = new Date()
-    const { customerId } = await tx.invoice.update({
+    await tx.invoice.update({
       where: { id },
       data: { status: `${kind}Confirmed`, confirmedBy: actor.id, confirmedAt: now, modifiedBy: actor.id, modifiedAt: now },
     })
-    await activateCustomer(tx, customerId)
     await recordJobStep(tx, { note, repair }, `${kind}Confirmed`, { note: note.status, repair: repair.status }, actor)
   })
   return getRepairInvoice(id)

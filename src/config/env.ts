@@ -72,6 +72,13 @@ const schema = z.object({
   SMTP_PASSWORD: z.string().optional(),
   // The After Sales address the replacement email comes from
   AFTER_SALES_EMAIL_FROM: z.email().default("aftersales@gundapower.com"),
+
+  // Dialog eSMS (modules/system/sms): one account for transactional messages, one for promotional. Leave an account
+  // empty and sending from it answers 503.
+  ESMS_TRANSACTIONAL_USERNAME: z.string().optional(),
+  ESMS_TRANSACTIONAL_PASSWORD: z.string().optional(),
+  ESMS_PROMOTIONAL_USERNAME: z.string().optional(),
+  ESMS_PROMOTIONAL_PASSWORD: z.string().optional(),
 })
 
 const parsed = schema.safeParse(process.env)

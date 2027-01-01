@@ -304,6 +304,8 @@ const accessMatrix = [
   ["PATCH", "/api/v1/warehouses/2", "WAREHOUSES.EDIT"],
   ["DELETE", "/api/v1/warehouses/2", "WAREHOUSES.DELETE"],
   ["PATCH", "/api/v1/settings", "SETTINGS.EDIT"],
+  ["POST", "/api/v1/sms/send", "SMS.VIEW"],
+  ["POST", "/api/v1/sms/check", "SMS.VIEW"],
 ] as const
 
 // Every other route. Public ones, and those any signed-in user may call (or whose service checks the permission).
