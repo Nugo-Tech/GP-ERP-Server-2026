@@ -53,7 +53,7 @@ describe("the bodies", () => {
   })
 
   it("an invoice made from it doesn't take the customer, the fee or its VAT", () => {
-    const body = { troubleshootId: 1, quotationId: 2, lines: [{ ...lines[0]!, warranty: { choice: "full" } }] }
+    const body = { troubleshootId: 1, collectionMethod: "pickup", quotationId: 2, lines: [{ ...lines[0]!, warranty: { choice: "full" } }] }
     expect(createWarrantyInvoiceBody.safeParse(body).success).toBe(true)
     for (const sent of [{ customerId: "CUST000001" }, { fee: null }, { addVat: true }]) {
       expect(createWarrantyInvoiceBody.safeParse({ ...body, ...sent }).success).toBe(false)

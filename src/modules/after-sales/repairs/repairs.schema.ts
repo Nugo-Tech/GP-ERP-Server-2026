@@ -105,6 +105,16 @@ const noteSummary = z.object({
   items: z.array(z.object({ model: z.string(), serialNumber: z.string().nullable() })),
 })
 
+// The received items as the printed repair report, quotation and invoice show them.
+export const printedNoteItems = z.array(
+  z.object({
+    model: z.string(),
+    serialNumber: z.string().nullable(),
+    category: z.string().nullable(),
+    product: z.object({ sku: z.string() }).nullable().describe("null when the item isn't a GP model"),
+  }),
+)
+
 // A list row.
 export const repairSummary = z.object({
   id: z.number().int(),
@@ -113,7 +123,7 @@ export const repairSummary = z.object({
   repairReceivedNote: noteSummary,
   reportDate: dateOnly,
   technicianId: z.string(),
-  technician: person,
+  technician: person.extend({ phone: z.string().nullable(), email: z.string() }).describe("Printed on the repair report"),
   errorDescription: z.string().nullable(),
   repairTypes: z.array(z.string()),
   serviceCharge: money.nullable().describe("Without VAT; required to complete"),
@@ -133,7 +143,7 @@ export const repairPart = z.object({
   id: z.number().int(),
   lineNo: z.number().int(),
   productId: z.string(),
-  product: z.object({ sku: z.string(), title: z.string() }),
+  product: z.object({ sku: z.string(), title: z.string(), description: z.string().nullable() }),
   warehouseId: z.number().int(),
   warehouse: z.object({ name: z.string() }),
   quantity,
@@ -145,6 +155,7 @@ export const repairPart = z.object({
 
 export const repair = repairSummary.extend({
   repairReceivedNote: noteSummary.extend({
+    items: printedNoteItems,
     receivedAt: z.date(),
     oldInvoiceId: z.number().int().nullable(),
     oldInvoiceNumber: z.string().nullable(),

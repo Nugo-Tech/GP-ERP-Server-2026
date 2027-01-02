@@ -85,7 +85,7 @@ const detailInclude = {
   items: {
     where: { isDeleted: false },
     orderBy: { lineNo: "asc" },
-    include: { product: { select: { sku: true, title: true, description: true, imageUrl: true, warrantyMonths: true, trackingType: true } } },
+    include: { product: { select: { sku: true, title: true, description: true, imageUrl: true, warrantyMonths: true, trackingType: true, category: { select: { name: true } } } } },
   },
   // The units scanned for the serial-tracked lines (picked on the draft, sold once finalized).
   serialPicks: {
@@ -256,6 +256,7 @@ export async function createInvoice({ quotationId, items, expectedGrandTotal, ..
         salesOrderId: quotation.salesOrderId,
         customerId: quotation.customerId,
         salesManagerId: quotation.salesManagerId,
+        paymentTerms: quotation.paymentTerms,
         deliveryLocation: quotation.deliveryLocation,
         ...totals,
         branchId: actor.branchId,

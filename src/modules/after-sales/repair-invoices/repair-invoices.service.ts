@@ -34,6 +34,11 @@ import type { CreateRepairInvoiceBody, ListRepairInvoicesQuery, UpdateRepairInvo
 
 const person = { select: { id: true, name: true } } as const
 const noteItems = { where: { isDeleted: false }, orderBy: { lineNo: "asc" }, select: { model: true, serialNumber: true } } as const
+// As the printed document shows them.
+const printedNoteItems = {
+  ...noteItems,
+  select: { ...noteItems.select, category: true, product: { select: { sku: true } } },
+} as const
 
 const noteSummary = {
   id: true,
@@ -73,7 +78,7 @@ const invoiceDetailInclude = {
   items: {
     where: { isDeleted: false },
     orderBy: { lineNo: "asc" },
-    include: { product: { select: { sku: true, title: true, description: true, imageUrl: true, warrantyMonths: true, trackingType: true } } },
+    include: { product: { select: { sku: true, title: true, description: true, imageUrl: true, warrantyMonths: true, trackingType: true, category: { select: { name: true } } } } },
   },
   repair: {
     select: {
@@ -85,7 +90,7 @@ const invoiceDetailInclude = {
       errorDescription: true,
       repairTypes: true,
       completedAt: true,
-      repairReceivedNote: { select: { ...noteSummary, receivedAt: true, customerPhone: true, requesterName: true } },
+      repairReceivedNote: { select: { ...noteSummary, items: printedNoteItems, oldInvoiceNumber: true, receivedAt: true, customerPhone: true, requesterName: true } },
       picks: { where: heldPickWhere, orderBy: { id: "asc" }, select: { productId: true, serialItem: { select: { serialNumber: true } } } },
     },
   },

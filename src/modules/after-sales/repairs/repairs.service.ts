@@ -41,8 +41,15 @@ import type { CreateRepairBody, ListRepairsQuery, ScanRepairSerialBody, UpdateRe
 type Tx = Prisma.TransactionClient
 
 const person = { select: { id: true, name: true } } as const
+// The phone and email are printed.
+const technician = { select: { id: true, name: true, phone: true, email: true } } as const
 const customerSummary = { select: { id: true, code: true, name: true } } as const
 const noteItems = { where: { isDeleted: false }, orderBy: { lineNo: "asc" }, select: { model: true, serialNumber: true } } as const
+// As the printed document shows them.
+const printedNoteItems = {
+  ...noteItems,
+  select: { ...noteItems.select, category: true, product: { select: { sku: true } } },
+} as const
 
 const noteSummary = {
   id: true,
@@ -56,7 +63,7 @@ const noteSummary = {
 
 const repairSummaryInclude = {
   repairReceivedNote: { select: noteSummary },
-  technician: person,
+  technician: technician,
   creator: person,
 } satisfies Prisma.RepairInclude
 
@@ -65,6 +72,7 @@ const repairDetailInclude = {
   repairReceivedNote: {
     select: {
       ...noteSummary,
+      items: printedNoteItems,
       receivedAt: true,
       oldInvoiceId: true,
       oldInvoiceNumber: true,
@@ -78,7 +86,7 @@ const repairDetailInclude = {
   parts: {
     where: { isDeleted: false },
     orderBy: { lineNo: "asc" },
-    include: { product: { select: { sku: true, title: true } }, warehouse: { select: { name: true } } },
+    include: { product: { select: { sku: true, title: true, description: true } }, warehouse: { select: { name: true } } },
   },
   picks: { where: heldPickWhere, orderBy: { id: "asc" }, select: { productId: true, serialItem: { select: { id: true, serialNumber: true } } } },
   completer: person,

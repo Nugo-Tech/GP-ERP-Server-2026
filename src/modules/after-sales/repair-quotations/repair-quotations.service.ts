@@ -33,6 +33,11 @@ import { assertNoOpenQuotation, assertQuotationStatus } from "./repair-quotation
 
 const person = { select: { id: true, name: true } } as const
 const noteItems = { where: { isDeleted: false }, orderBy: { lineNo: "asc" }, select: { model: true, serialNumber: true } } as const
+// As the printed document shows them.
+const printedNoteItems = {
+  ...noteItems,
+  select: { ...noteItems.select, category: true, product: { select: { sku: true } } },
+} as const
 
 const noteSummary = {
   id: true,
@@ -65,6 +70,8 @@ const quotationDetailInclude = {
       city: true,
       district: true,
       country: true,
+      contactPerson: true,
+      contactPhones: true,
       vatNumber: true,
       tinNumber: true,
     },
@@ -72,7 +79,7 @@ const quotationDetailInclude = {
   items: {
     where: { isDeleted: false },
     orderBy: { lineNo: "asc" },
-    include: { product: { select: { sku: true, description: true, imageUrl: true } } },
+    include: { product: { select: { sku: true, description: true, imageUrl: true, warrantyMonths: true, category: { select: { name: true } } } } },
   },
   repair: {
     select: {
@@ -84,7 +91,7 @@ const quotationDetailInclude = {
       errorDescription: true,
       repairTypes: true,
       serviceCharge: true,
-      repairReceivedNote: { select: { ...noteSummary, receivedAt: true, customerPhone: true, requesterName: true } },
+      repairReceivedNote: { select: { ...noteSummary, items: printedNoteItems, receivedAt: true, customerPhone: true, requesterName: true } },
       parts: {
         where: { isDeleted: false },
         orderBy: { lineNo: "asc" },

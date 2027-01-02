@@ -99,6 +99,7 @@ function toDetail(order: OrderWithLines) {
     ...toSummary(order),
     quotation: order.quotation,
     salesManager: leading.salesManager,
+    paymentTerms: leading.paymentTerms,
     deliveryLocation: leading.deliveryLocation,
     invoices: order.invoices.map((invoice) => ({ ...invoice, number: invoice.invoiceNumber ?? invoice.draftNumber })),
     deliveryNote: deliveryNote && {

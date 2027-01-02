@@ -9,7 +9,7 @@ import { OwnAccountError, SuperAdminUserError } from "./users.errors.js"
 import type { CreateUserBody, ListUsersQuery, UpdateUserBody } from "./users.schema.js"
 
 // An admin creates, edits and deactivates the users in the roles below their own role (modules/admin/roles/roles.service.access.ts);
-// nobody gives a user the Super Admin role. Every user can change their own name, email and password, but not their
+// nobody gives a user the Super Admin role. Every user can change their own name, email, phone and password, but not their
 // own role, branch or status: so nobody can promote, lock out or deactivate themselves, and the one Super Admin's account
 // can only be changed by the Super Admin (or recovered with `npm run admin:restore`).
 

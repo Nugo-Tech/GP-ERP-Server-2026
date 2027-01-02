@@ -209,22 +209,22 @@ const rest = () => ({ productId, quantity: 1, warranty: { choice: "rest" } })
 
 describe("a warranty claim's invoice", () => {
   it("is made once the replacement is confirmed, emailed or not (D28)", async () => {
-    expect((await call("POST", "/warranty-invoices", { troubleshootId: claimId, lines: [rest()] })).json().error.code).toBe("TROUBLESHOOT_STATUS")
+    expect((await call("POST", "/warranty-invoices", { troubleshootId: claimId, collectionMethod: "pickup", lines: [rest()] })).json().error.code).toBe("TROUBLESHOOT_STATUS")
     // Confirm Replacement, as its route leaves it (tested in troubleshoots.int.test.ts); no email is sent.
     await db.troubleshoot.update({ where: { id: claimId }, data: { status: "replacementConfirmed", confirmedAt: new Date() } })
   })
 
   it("asks for a reason for no warranty, and refuses another customer for a GP claim", async () => {
-    const none = await call("POST", "/warranty-invoices", { troubleshootId: claimId, lines: [{ productId, quantity: 1, warranty: { choice: "none" } }] })
+    const none = await call("POST", "/warranty-invoices", { troubleshootId: claimId, collectionMethod: "pickup", lines: [{ productId, quantity: 1, warranty: { choice: "none" } }] })
     expect(none.statusCode).toBe(400)
-    const other = await call("POST", "/warranty-invoices", { troubleshootId: claimId, customerId: "CUST999999", lines: [rest()] })
+    const other = await call("POST", "/warranty-invoices", { troubleshootId: claimId, collectionMethod: "pickup", customerId: "CUST999999", lines: [rest()] })
     expect(other.statusCode).toBe(400)
-    expect((await call("POST", "/warranty-invoices", { troubleshootId: claimId, lines: [rest()] }, viewer)).statusCode).toBe(403)
+    expect((await call("POST", "/warranty-invoices", { troubleshootId: claimId, collectionMethod: "pickup", lines: [rest()] }, viewer)).statusCode).toBe(403)
   })
 
   it("is 0.00 for a free claim, with the rest of the faulty unit's warranty, and moves no stock yet", async () => {
     const before = await stock()
-    const res = await call("POST", "/warranty-invoices", { troubleshootId: claimId, lines: [rest()], faultyUnitReceived: true })
+    const res = await call("POST", "/warranty-invoices", { troubleshootId: claimId, collectionMethod: "pickup", lines: [rest()], faultyUnitReceived: true })
     expect(res.statusCode).toBe(201)
     const invoice = res.json()
     invoiceId = invoice.id
@@ -246,7 +246,7 @@ describe("a warranty claim's invoice", () => {
   })
 
   it("is one per claim, and holds the claim's fee, edit and cancel", async () => {
-    expect((await call("POST", "/warranty-invoices", { troubleshootId: claimId, lines: [rest()] })).json().error.code).toBe("WARRANTY_INVOICE_EXISTS")
+    expect((await call("POST", "/warranty-invoices", { troubleshootId: claimId, collectionMethod: "pickup", lines: [rest()] })).json().error.code).toBe("WARRANTY_INVOICE_EXISTS")
     expect((await call("PATCH", `/troubleshoots/${claimId}`, { city: "Kandy" })).json().error.code).toBe("CLAIM_INVOICED")
     expect((await call("PUT", `/troubleshoots/${claimId}/fee`, { fee: 500 })).json().error.code).toBe("CLAIM_INVOICED")
     expect((await call("POST", `/troubleshoots/${claimId}/cancel`, { reason: "x" })).json().error.code).toBe("CLAIM_INVOICED")
@@ -308,8 +308,8 @@ describe("a warranty claim's invoice", () => {
   it("with a fee: VAT added by default or left off, confirmed with a payment method before it is finalized", async () => {
     const full = { productId, quantity: 1, warranty: { choice: "full" } }
     // The claim has no fee: giving the invoice one is changing it (CHANGE_FEE, D27).
-    refusedFor(await call("POST", "/warranty-invoices", { troubleshootId: claimId, fee: 1000, lines: [full] }, clerk), "WARRANTY_INVOICES.CHANGE_FEE")
-    const res = await call("POST", "/warranty-invoices", { troubleshootId: claimId, fee: 1000, lines: [full] })
+    refusedFor(await call("POST", "/warranty-invoices", { troubleshootId: claimId, collectionMethod: "pickup", fee: 1000, lines: [full] }, clerk), "WARRANTY_INVOICES.CHANGE_FEE")
+    const res = await call("POST", "/warranty-invoices", { troubleshootId: claimId, collectionMethod: "pickup", fee: 1000, lines: [full] })
     expect(res.json()).toMatchObject({ serviceCharge: 1000, serviceTaxRate: 18, taxTotal: 180, grandTotal: 1180 })
     expect(res.json().items[0]).toMatchObject({ warrantyChoice: "full", warrantyMonths: 120 })
     const id = res.json().id
@@ -355,7 +355,7 @@ describe("a claim whose unit is another customer's by the time it is issued", ()
 
   /** The claim's warranty invoice, from its draft to its delivery note issued. */
   async function issue(troubleshootId: number, body: object = {}) {
-    const made = await call("POST", "/warranty-invoices", { troubleshootId, lines: [{ productId, quantity: 1, warranty: { choice: "full" } }], ...body })
+    const made = await call("POST", "/warranty-invoices", { troubleshootId, collectionMethod: "pickup", lines: [{ productId, quantity: 1, warranty: { choice: "full" } }], ...body })
     expect(made.statusCode).toBe(201)
     const id: number = made.json().id
     await call("POST", `/warranty-invoices/${id}/serials/scan`, { code: `TEST-WI-${stamp}-R`, warehouseId: mainId })

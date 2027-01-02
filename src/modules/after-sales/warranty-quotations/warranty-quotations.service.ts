@@ -68,6 +68,8 @@ const detailInclude = {
       city: true,
       district: true,
       country: true,
+      contactPerson: true,
+      contactPhones: true,
       vatNumber: true,
       tinNumber: true,
     },
@@ -75,7 +77,7 @@ const detailInclude = {
   items: {
     where: { isDeleted: false },
     orderBy: { lineNo: "asc" },
-    include: { product: { select: { sku: true, description: true, imageUrl: true } } },
+    include: { product: { select: { sku: true, description: true, imageUrl: true, warrantyMonths: true, category: { select: { name: true } } } } },
   },
   warrantyClaim: { select: { ...claimSummarySelect, fee: true, oldInvoiceNumber: true, oldInvoice: { select: { finalizedAt: true } } } },
   canceller: person,

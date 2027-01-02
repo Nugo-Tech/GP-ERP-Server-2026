@@ -100,6 +100,7 @@ model User {
   id           String             @id @default(dbgenerated("next_user_id()"))
   email        String             @unique // stored lower-case; deactivated users keep theirs
   name         String
+  phone        String? // printed on repair documents for the technician
   passwordHash String // platform/security/password.ts; never selected unless asked for (global omit in platform/core/db.ts)
   roleId       String
   role         Role               @relation("UserRole", fields: [roleId], references: [id], onDelete: Restrict) // a role in use can't be deleted
@@ -983,6 +984,7 @@ model Quotation {
   calculationVersion Int                       @default(1) // how its amounts were worked out (docs/decisions/document-amounts.md)
   notes              String? // internal, not printed
   terms              String? // printed on the quotation
+  paymentTerms       PaymentTerms? // printed; null (older and imported ones) prints "On Delivery"
   deliveryLocation   String? // typed by the user
   isPreOrdered       Boolean                   @default(false)
   confirmedById      String? // who set paymentConfirmed or creditConfirmed; kept when cancelled, cleared when reopened
@@ -1077,6 +1079,18 @@ enum InvoiceStatus {
   cancelledAfterFinalized // cancelled while finalized, only once its delivery note is cancelled
 }
 
+// When the customer pays, printed on the quotation.
+enum PaymentTerms {
+  cashOnDelivery
+  advancePayment
+}
+
+// How the customer of a warranty claim gets the replacement, printed on its invoice.
+enum CollectionMethod {
+  delivery
+  pickup
+}
+
 // How the customer pays. Required on sales invoices, and on a repair invoice with something to pay; optional on
 // warranty ones (checked by the API).
 enum InvoicePaymentMethod {
@@ -1133,6 +1147,8 @@ model Invoice {
   oldSerialNumber       String?
   productModel          String? // warranty only
   deliveryLocation      String?
+  paymentTerms          PaymentTerms? // a sale's, copied from its quotation; null on older, imported and after-sales ones
+  collectionMethod      CollectionMethod? // a warranty claim's: how the customer gets the replacement; printed
   paymentMethod         InvoicePaymentMethod?
   paymentDetails        String? // cheque number and bank, or the bank of a transfer; only with those methods
   dueDate               DateTime                @db.Date

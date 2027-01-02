@@ -105,9 +105,9 @@ describe("a warranty quotation's life", () => {
     expect(code(await call("POST", `/warranty-quotations/${freeId}/confirm-payment`))).toBe("CONFIRMATION_MISMATCH")
     expect(code(await call("GET", `/quotations/${freeId}`))).toBe("WARRANTY_QUOTATION")
 
-    const other = await call("POST", "/warranty-invoices", { troubleshootId: claimId, quotationId: freeId, lines: full(2) })
+    const other = await call("POST", "/warranty-invoices", { troubleshootId: claimId, collectionMethod: "pickup", quotationId: freeId, lines: full(2) })
     expect(other.json().error.details.fields).toHaveProperty("lines")
-    const invoice = await call("POST", "/warranty-invoices", { troubleshootId: claimId, quotationId: freeId, lines: full() })
+    const invoice = await call("POST", "/warranty-invoices", { troubleshootId: claimId, collectionMethod: "pickup", quotationId: freeId, lines: full() })
     expect(invoice.json()).toMatchObject({ status: "draft", quotationId: freeId, grandTotal: 0, items: [{ warrantyChoice: "full", warrantyMonths: 60 }] })
     expect((await call("GET", `/warranty-quotations/${freeId}`)).json().status).toBe("invoiceCreated")
     expect(code(await call("POST", "/warranty-quotations", { troubleshootId: claimId, customerId, lines: quoted() }))).toBe("WARRANTY_INVOICE_EXISTS")
@@ -132,11 +132,11 @@ describe("a warranty quotation's life", () => {
     expect(code(await call("PUT", `/troubleshoots/${claimId}/fee`, { fee: 1 }))).toBe("QUOTATION_OPEN")
     expect(code(await call("PATCH", `/troubleshoots/${claimId}`, { serialNumber: `TEST-WQ-${stamp}-2` }))).toBe("QUOTATION_OPEN")
     expect((await call("PATCH", `/troubleshoots/${claimId}`, { city: "Kandy" })).statusCode).toBe(200)
-    expect(code(await call("POST", "/warranty-invoices", { troubleshootId: claimId, customerId, lines: full(2) }))).toBe("QUOTATION_OPEN")
+    expect(code(await call("POST", "/warranty-invoices", { troubleshootId: claimId, collectionMethod: "pickup", customerId, lines: full(2) }))).toBe("QUOTATION_OPEN")
   })
 
   it("is invoiced once confirmed, to the cent and already confirmed", async () => {
-    const body = { troubleshootId: claimId, quotationId: paidId, lines: full(2), paymentMethod: "cash" }
+    const body = { troubleshootId: claimId, collectionMethod: "pickup", quotationId: paidId, lines: full(2), paymentMethod: "cash" }
     expect(code(await call("POST", "/warranty-invoices", body))).toBe("QUOTATION_STATUS")
     expect((await call("POST", `/warranty-quotations/${paidId}/confirm-payment`)).json().status).toBe("paymentConfirmed")
     expect((await call("POST", "/warranty-invoices", { ...body, paymentMethod: null })).json().error.details.fields).toHaveProperty("paymentMethod")

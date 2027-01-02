@@ -50,8 +50,11 @@ export const replacementLineInput = z.object({
   warranty: lineWarrantyInput,
 })
 
+const collectionMethod = z.enum(["delivery", "pickup"]).describe("How the customer gets the replacement; printed on the invoice")
+
 const warrantyInvoiceFields = z.object({
   customerId: customerId.describe("Who gets the replacement. GP claim: the claim's customer (left out = it); non-GP claim: required"),
+  collectionMethod,
   paymentMethod: paymentMethod.nullable().describe("How the fee is paid; needed to confirm payment or credit"),
   paymentDetails: text(200).nullable().describe("Cheque number and bank, or the bank of a transfer"),
   dueDate: dateOnly.describe("Today when left out on create"),
@@ -128,6 +131,7 @@ export const warrantyInvoiceSummary = z.object({
   warrantyClaim: claimSummary,
   quotationId: z.number().int().nullable().describe("The warranty quotation it was made from; null when made without one"),
   quotation: z.object({ id: z.number().int(), quotationNumber: z.string(), status: quotationStatus }).nullable(),
+  collectionMethod: collectionMethod.nullable().describe("null on invoices made before it was asked for"),
   paymentMethod: paymentMethod.nullable(),
   paymentDetails: z.string().nullable(),
   dueDate: dateOnly,

@@ -2,7 +2,7 @@ import { z } from "zod"
 import { dateOnly, money, quantity, quantityInput } from "#http/fields.js"
 import { documentListLimit, onlySearchesAbove100, pageQuery, pageResult, searchText } from "#http/pagination.js"
 import { approvalList } from "#modules/admin/approvals/approvals.schema.js"
-import { documentCustomer } from "#modules/sales/invoices/invoices.schema.js"
+import { documentCustomerWithContact } from "#modules/sales/invoices/invoices.schema.js"
 import { expectedGrandTotal } from "#modules/sales/quotations/quotations.schema.js"
 import { pickedWarehouseId } from "#modules/warehouse/warehouses/warehouses.schema.js"
 
@@ -98,7 +98,12 @@ export const cancelCreditNoteBody = z.object({ reason })
 const party = z.object({ id: z.string(), name: z.string() })
 
 const returnedUnit = z.object({
-  serialItem: z.object({ id: z.number().int(), serialNumber: z.string(), palletNumber: z.string().nullable() }),
+  serialItem: z.object({
+    id: z.number().int(),
+    serialNumber: z.string(),
+    palletNumber: z.string().nullable(),
+    accessories: z.array(z.object({ serialNumber: z.string(), accessory: z.object({ name: z.string() }) })),
+  }),
 })
 
 export const creditNoteItem = z.object({
@@ -107,7 +112,15 @@ export const creditNoteItem = z.object({
   invoiceItemId: z.number().int().nullable().describe("null for the invoice's service charge, or an imported line whose product isn't on the invoice"),
   isServiceCharge: z.boolean(),
   productId: z.string().nullable().describe("null for the service charge"),
-  product: z.object({ sku: z.string(), title: z.string(), imageUrl: z.string().nullable() }).nullable(),
+  product: z
+    .object({
+      sku: z.string(),
+      title: z.string(),
+      description: z.string().nullable(),
+      imageUrl: z.string().nullable(),
+      category: z.object({ name: z.string() }),
+    })
+    .nullable(),
   description: z.string(),
   quantity: quantity.describe("Units returned; 0 on an amount only (an imported one keeps the old note's quantity)"),
   unitPrice: money.describe("The invoice line's, to read: the amounts are shares of the invoice's, not worked out from it"),
@@ -153,7 +166,7 @@ export const creditNoteSummary = z.object({
 // The detail also carries what the printed credit note shows.
 export const creditNote = creditNoteSummary.extend({
   invoice: creditNoteSummary.shape.invoice.extend({ finalizedAt: z.date().nullable(), grandTotal: money, isImported: z.boolean() }),
-  customer: documentCustomer,
+  customer: documentCustomerWithContact,
   items: z.array(creditNoteItem),
   approver: party.nullable(),
   canceller: party.nullable(),

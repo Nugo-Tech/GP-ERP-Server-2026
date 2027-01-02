@@ -84,7 +84,7 @@ const detailInclude = {
   items: {
     where: { isDeleted: false },
     orderBy: { lineNo: "asc" },
-    include: { product: { select: { sku: true, title: true, description: true, imageUrl: true, warrantyMonths: true, trackingType: true } } },
+    include: { product: { select: { sku: true, title: true, description: true, imageUrl: true, warrantyMonths: true, trackingType: true, category: { select: { name: true } } } } },
   },
   serialPicks: {
     where: { releasedAt: null, isDeleted: false },

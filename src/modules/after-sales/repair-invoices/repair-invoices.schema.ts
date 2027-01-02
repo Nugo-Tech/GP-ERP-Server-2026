@@ -5,7 +5,7 @@ import { documentCustomer, invoiceItem, invoiceStatus, paymentMethod } from "#mo
 import { paymentProblems } from "#modules/sales/invoices/invoices.rules.js"
 import { quotationStatus } from "#modules/sales/quotations/quotations.schema.js"
 import { repairReceivedNoteStatus } from "#modules/after-sales/repair-received-notes/repair-received-notes.schema.js"
-import { repairStatus } from "#modules/after-sales/repairs/repairs.schema.js"
+import { printedNoteItems, repairStatus } from "#modules/after-sales/repairs/repairs.schema.js"
 
 const customerId = z.string().regex(/^CUST\d{6,}$/, "Must be a customer id like CUST000001")
 const productId = z.string().regex(/^PROD\d{6,}$/, "Must be a product id like PROD000001")
@@ -151,6 +151,8 @@ export const repairInvoice = repairInvoiceSummary.extend({
     repairTypes: z.array(z.string()),
     completedAt: z.date().nullable(),
     repairReceivedNote: repairSummary.shape.repairReceivedNote.extend({
+      items: printedNoteItems,
+      oldInvoiceNumber: z.string().nullable().describe("The invoice the item was sold on, when known; printed"),
       receivedAt: z.date(),
       customerPhone: z.string().nullable().describe("Non-GP item"),
       requesterName: z.string().nullable().describe("GP item brought in by someone who isn't the customer"),

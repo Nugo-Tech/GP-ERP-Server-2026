@@ -1,8 +1,9 @@
 import { z } from "zod"
 import { money, dateOnly, quantity } from "#http/fields.js"
 import { pageQuery, pageResult, documentListLimit, onlySearchesAbove100, searchText } from "#http/pagination.js"
-import { documentCustomer, invoiceStatus } from "#modules/sales/invoices/invoices.schema.js"
-import { quotationItem, quotationStatus } from "#modules/sales/quotations/quotations.schema.js"
+import { documentCustomerWithContact, invoiceStatus } from "#modules/sales/invoices/invoices.schema.js"
+import { printedNoteItems } from "#modules/after-sales/repairs/repairs.schema.js"
+import { paymentTerms, quotationItem, quotationStatus } from "#modules/sales/quotations/quotations.schema.js"
 import { partPriceInput, repairSummary } from "#modules/after-sales/repair-invoices/repair-invoices.schema.js"
 
 const customerId = z.string().regex(/^CUST\d{6,}$/, "Must be a customer id like CUST000001")
@@ -41,6 +42,7 @@ const repairQuotationFields = z.object({
   validUntil: dateOnly.nullable(),
   notes: text(2000).nullable().describe("Internal, not printed"),
   terms: text(5000).nullable().describe("Printed on the quotation"),
+  paymentTerms,
   serviceCharge: amount.describe("Without VAT. Left out on create: the repair's (required while the repair has none)"),
   prices: z
     .array(partPriceInput)
@@ -56,6 +58,7 @@ export const createRepairQuotationBody = repairQuotationFields.extend({
   validUntil: repairQuotationFields.shape.validUntil.default(null),
   notes: repairQuotationFields.shape.notes.default(null),
   terms: repairQuotationFields.shape.terms.default(null),
+  paymentTerms: repairQuotationFields.shape.paymentTerms.default("cashOnDelivery"),
   serviceCharge: repairQuotationFields.shape.serviceCharge.optional(),
   prices: repairQuotationFields.shape.prices.default([]),
 })
@@ -82,6 +85,7 @@ export const quotationSummaryFields = z.object({
   grandTotal: money,
   notes: z.string().nullable().describe("Internal, not printed"),
   terms: z.string().nullable().describe("Printed on the quotation"),
+  paymentTerms: paymentTerms.nullable(),
   confirmedById: z.string().nullable().describe("Who confirmed its payment or credit; kept when cancelled, cleared when undone"),
   confirmedBy: person.nullable(),
   confirmedAt: z.date().nullable(),
@@ -100,7 +104,7 @@ export const quotationSummaryFields = z.object({
 
 // What both show on their own page besides.
 export const quotationDetailFields = z.object({
-  customer: documentCustomer,
+  customer: documentCustomerWithContact,
   canceller: person.nullable(),
   invoices: z
     .array(z.object({ id: z.number().int(), draftNumber: z.string(), invoiceNumber: z.string().nullable(), status: invoiceStatus }))
@@ -138,6 +142,7 @@ export const repairQuotation = repairQuotationSummary.extend({
         )
         .describe("Its spare parts now: what editing the quotation puts on it"),
       repairReceivedNote: repairSummary.shape.repairReceivedNote.extend({
+        items: printedNoteItems,
         receivedAt: z.date(),
         customerPhone: z.string().nullable().describe("Non-GP item"),
         requesterName: z.string().nullable().describe("GP item brought in by someone who isn't the customer"),

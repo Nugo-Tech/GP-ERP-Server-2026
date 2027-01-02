@@ -86,7 +86,7 @@ const detailInclude = {
           quantity: true,
           warrantyMonths: true,
           warrantyEndsAt: true,
-          product: { select: { sku: true, title: true, imageUrl: true } },
+          product: { select: { sku: true, title: true, description: true, imageUrl: true, category: { select: { name: true } } } },
         },
       },
       serialPicks: {

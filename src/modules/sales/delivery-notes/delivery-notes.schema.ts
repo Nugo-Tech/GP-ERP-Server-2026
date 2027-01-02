@@ -132,7 +132,13 @@ export const deliveryNote = deliveryNoteSummary.extend({
         quantity,
         warrantyMonths: z.number().int(),
         warrantyEndsAt: dateOnly.nullable().describe("Set when the invoice was finalized (warranty starts on the invoice)"),
-        product: z.object({ sku: z.string(), title: z.string(), imageUrl: z.string().nullable() }),
+        product: z.object({
+          sku: z.string(),
+          title: z.string(),
+          description: z.string().nullable(),
+          imageUrl: z.string().nullable(),
+          category: z.object({ name: z.string() }),
+        }),
       }),
     ),
     serialPicks: z

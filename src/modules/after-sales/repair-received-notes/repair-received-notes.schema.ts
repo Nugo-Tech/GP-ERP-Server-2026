@@ -219,7 +219,7 @@ export const repairReceivedNoteSummary = z.object({
   oldInvoiceId: z.number().int().nullable().describe("The invoice the item was sold on"),
   oldInvoiceNumber: z.string().nullable().describe("Its number; old-system text without a link on imported notes"),
   receivedById: z.string(),
-  receivedBy: person.describe("The technician who took it in"),
+  receivedBy: person.extend({ phone: z.string().nullable(), email: z.string() }).describe("The technician who took it in"),
   initialObservations: z.string().nullable(),
   status: repairReceivedNoteStatus,
   items: z.array(z.object({ model: z.string(), serialNumber: z.string().nullable() })),

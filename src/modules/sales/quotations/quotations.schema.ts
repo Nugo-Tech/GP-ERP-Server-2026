@@ -38,6 +38,10 @@ export const invoiceType = z
   .enum(["sales", "service", "warranty"])
   .describe("sales; service = a repair invoice (or an imported old one); warranty = a warranty claim's invoice (or an imported old one)")
 
+export const paymentTerms = z
+  .enum(["cashOnDelivery", "advancePayment"])
+  .describe("When the customer pays; printed. null on documents made without it, which print On Delivery")
+
 // The statuses a user may set. The rest are set by the system (see schema.prisma).
 const settableStatus = z.enum(["active", "cancelled", "creditConfirmed", "paymentConfirmed"])
 
@@ -97,6 +101,7 @@ const quotationFields = z.object({
   validUntil: dateOnly.nullable(),
   notes: z.string().trim().min(1).max(2000).nullable(),
   terms: z.string().trim().min(1).max(5000).nullable(),
+  paymentTerms,
   deliveryLocation: z.string().trim().min(1).max(500).nullable().describe("Where to deliver, typed by the user"),
   isPreOrdered: z.boolean(),
   items: z
@@ -117,6 +122,7 @@ export const createQuotationBody = quotationFields
     validUntil: quotationFields.shape.validUntil.default(null),
     notes: quotationFields.shape.notes.default(null),
     terms: quotationFields.shape.terms.default(null),
+    paymentTerms: quotationFields.shape.paymentTerms.default("cashOnDelivery"),
     deliveryLocation: quotationFields.shape.deliveryLocation.default(null),
     isPreOrdered: quotationFields.shape.isPreOrdered.default(false),
     expectedGrandTotal,
@@ -148,7 +154,13 @@ export const quotationItem = z.object({
   id: z.number().int(),
   lineNo: z.number().int(),
   productId: z.string(),
-  product: z.object({ sku: z.string(), description: z.string().nullable(), imageUrl: z.string().nullable() }),
+  product: z.object({
+    sku: z.string(),
+    description: z.string().nullable(),
+    imageUrl: z.string().nullable(),
+    warrantyMonths: z.number().int(),
+    category: z.object({ name: z.string() }),
+  }),
   description: z.string(),
   quantity,
   unitPrice: money,
@@ -175,6 +187,7 @@ export const quotationSummary = z.object({
   salesManager: party,
   quotationDate: dateOnly,
   validUntil: dateOnly.nullable(),
+  paymentTerms: paymentTerms.nullable(),
   deliveryLocation: z.string().nullable(),
   isPreOrdered: z.boolean(),
   status: quotationStatus,

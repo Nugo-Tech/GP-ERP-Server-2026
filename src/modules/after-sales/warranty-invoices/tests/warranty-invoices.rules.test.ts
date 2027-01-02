@@ -123,19 +123,23 @@ describe("createWarrantyInvoiceBody", () => {
   const line = { productId: "PROD000001", quantity: 1, warranty: { choice: "full" } }
 
   it("keeps the claim's fee and leaves both ticks off by default", () => {
-    const body = createWarrantyInvoiceBody.parse({ troubleshootId: 1, lines: [line] })
+    const body = createWarrantyInvoiceBody.parse({ troubleshootId: 1, collectionMethod: "pickup", lines: [line] })
     expect(body).toMatchObject({ faultyUnitReceived: false, letterReceived: false, paymentMethod: null })
     expect(body.fee).toBeUndefined()
   })
 
   it("needs a replacement line and a fee above 0", () => {
-    expect(createWarrantyInvoiceBody.safeParse({ troubleshootId: 1, lines: [] }).success).toBe(false)
-    expect(createWarrantyInvoiceBody.safeParse({ troubleshootId: 1, lines: [line], fee: "0" }).success).toBe(false)
-    expect(createWarrantyInvoiceBody.safeParse({ troubleshootId: 1, lines: [line], fee: null }).success).toBe(true)
+    expect(createWarrantyInvoiceBody.safeParse({ troubleshootId: 1, collectionMethod: "pickup", lines: [] }).success).toBe(false)
+    expect(createWarrantyInvoiceBody.safeParse({ troubleshootId: 1, collectionMethod: "pickup", lines: [line], fee: "0" }).success).toBe(false)
+    expect(createWarrantyInvoiceBody.safeParse({ troubleshootId: 1, collectionMethod: "pickup", lines: [line], fee: null }).success).toBe(true)
+  })
+
+  it("needs how the customer gets the replacement (printed on the invoice)", () => {
+    expect(createWarrantyInvoiceBody.safeParse({ troubleshootId: 1, lines: [line] }).success).toBe(false)
   })
 
   it("refuses payment details without a cheque or a transfer", () => {
-    expect(createWarrantyInvoiceBody.safeParse({ troubleshootId: 1, lines: [line], paymentMethod: "cash", paymentDetails: "BOC" }).success).toBe(false)
+    expect(createWarrantyInvoiceBody.safeParse({ troubleshootId: 1, collectionMethod: "pickup", lines: [line], paymentMethod: "cash", paymentDetails: "BOC" }).success).toBe(false)
   })
 
   it("an update changes only what is sent", () => {

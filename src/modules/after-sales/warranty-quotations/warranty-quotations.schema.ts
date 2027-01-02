@@ -1,7 +1,7 @@
 import { z } from "zod"
 import { dateOnly, money, quantityInput } from "#http/fields.js"
 import { documentListLimit, onlySearchesAbove100, pageQuery, pageResult, searchText } from "#http/pagination.js"
-import { quotationItem, quotationStatus } from "#modules/sales/quotations/quotations.schema.js"
+import { paymentTerms, quotationItem, quotationStatus } from "#modules/sales/quotations/quotations.schema.js"
 import { quotationDetailFields, quotationSummaryFields } from "#modules/after-sales/repair-quotations/repair-quotations.schema.js"
 import { claimSummary } from "#modules/after-sales/warranty-invoices/warranty-invoices.schema.js"
 
@@ -47,6 +47,7 @@ const warrantyQuotationFields = z.object({
   validUntil: dateOnly.nullable(),
   notes: text(2000).nullable().describe("Internal, not printed"),
   terms: text(5000).nullable().describe("Printed on the quotation"),
+  paymentTerms,
   fee: fee.nullable().describe("Without VAT; null: no fee. Left out on create: the claim's fee"),
   addVat: z.boolean().describe("VAT at the settings' rate on the fee (default true); false: no VAT, e.g. a delivery charge"),
   lines: z
@@ -64,6 +65,7 @@ export const createWarrantyQuotationBody = warrantyQuotationFields.extend({
   validUntil: warrantyQuotationFields.shape.validUntil.default(null),
   notes: warrantyQuotationFields.shape.notes.default(null),
   terms: warrantyQuotationFields.shape.terms.default(null),
+  paymentTerms: warrantyQuotationFields.shape.paymentTerms.default("cashOnDelivery"),
   fee: warrantyQuotationFields.shape.fee.optional(),
   addVat: warrantyQuotationFields.shape.addVat.default(true),
 })

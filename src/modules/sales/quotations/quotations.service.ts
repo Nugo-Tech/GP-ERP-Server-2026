@@ -65,7 +65,7 @@ const detailInclude = {
   items: {
     where: { isDeleted: false },
     orderBy: { lineNo: "asc" },
-    include: { product: { select: { sku: true, description: true, imageUrl: true } } },
+    include: { product: { select: { sku: true, description: true, imageUrl: true, warrantyMonths: true, category: { select: { name: true } } } } },
   },
 } satisfies Prisma.QuotationInclude
 

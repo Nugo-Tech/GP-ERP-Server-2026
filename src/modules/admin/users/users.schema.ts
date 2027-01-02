@@ -3,6 +3,7 @@ import { z } from "zod"
 const userId = z.string().regex(/^USER\d{5,}$/, "Must be a user id like USER00001")
 const name = z.string().trim().min(1).max(100)
 const email = z.string().trim().toLowerCase().pipe(z.email())
+const phone = z.string().trim().min(1).max(50).describe("Printed on repair documents when the user is the technician")
 const password = z.string().min(8, "Password must be at least 8 characters").max(200)
 const roleId = z.string().regex(/^ROLE\d{4,}$/, "Must be a role id like ROLE0001").describe("The user's permissions are the permissions of this role")
 const branchId = z.number().int().positive().describe("Where the user works; the documents they make get this branch")
@@ -17,6 +18,7 @@ export const listUsersQuery = z.object({
 export const createUserBody = z.object({
   name,
   email,
+  phone: phone.nullable().default(null),
   password,
   roleId,
   branchId,
@@ -26,6 +28,7 @@ export const updateUserBody = z
   .object({
     name,
     email,
+    phone: phone.nullable(),
     password: password.describe("Replaces the current password and signs the user out of their other sessions"),
     roleId,
     branchId,
@@ -38,6 +41,7 @@ export const user = z.object({
   id: z.string(),
   name: z.string(),
   email: z.string(),
+  phone: z.string().nullable(),
   roleId: z.string(),
   roleName: z.string(),
   branchId: z.number().int(),

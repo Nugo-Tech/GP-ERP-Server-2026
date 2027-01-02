@@ -6,7 +6,15 @@ import { approvalList } from "#modules/admin/approvals/approvals.schema.js"
 import { vatMethod } from "#modules/admin/settings/settings.schema.js"
 import { trackingType } from "#modules/master-data/products/products.schema.js"
 import { deliveryNoteStatus } from "#modules/sales/delivery-notes/delivery-notes.schema.js"
-import { calculationVersion, discountType, expectedGrandTotal, invoiceType, quotationItemInput, quotationStatus } from "#modules/sales/quotations/quotations.schema.js"
+import {
+  calculationVersion,
+  discountType,
+  expectedGrandTotal,
+  invoiceType,
+  paymentTerms,
+  quotationItemInput,
+  quotationStatus,
+} from "#modules/sales/quotations/quotations.schema.js"
 import { pickedWarehouseId } from "#modules/warehouse/warehouses/warehouses.schema.js"
 import { paymentProblems } from "./invoices.rules.js"
 
@@ -121,6 +129,7 @@ export const createDirectInvoiceBody = invoiceFields
     ...optionalFields,
     customerId,
     salesManagerId: userId.describe("One of GET /invoices/sales-managers"),
+    paymentTerms: paymentTerms.default("cashOnDelivery"),
     deliveryLocation: z.string().trim().min(1).max(500).nullable().default(null),
   })
   .superRefine(paymentFits)
@@ -154,6 +163,7 @@ export const invoiceItem = z.object({
     imageUrl: z.string().nullable(),
     warrantyMonths: z.number().int(),
     trackingType: z.enum(["quantity", "serial"]),
+    category: z.object({ name: z.string() }),
   }),
   description: z.string(),
   quantity,
@@ -215,6 +225,7 @@ export const invoiceSummary = z.object({
   oldSerialItemId: z.number().int().nullable().describe("Service and warranty: the unit it is about"),
   oldSerialNumber: z.string().nullable().describe("Its serial; old-system text without a link on imported invoices"),
   productModel: z.string().nullable(),
+  paymentTerms: paymentTerms.nullable(),
   deliveryLocation: z.string().nullable(),
   paymentMethod: paymentMethod.nullable(),
   paymentDetails: z.string().nullable(),
@@ -257,6 +268,12 @@ export const documentCustomer = party.extend({
   country: z.string().nullable(),
   vatNumber: z.string().nullable(),
   tinNumber: z.string().nullable(),
+})
+
+// The same with the contact person, whom quotations and credit notes print too.
+export const documentCustomerWithContact = documentCustomer.extend({
+  contactPerson: z.string().nullable(),
+  contactPhones: z.array(z.string()),
 })
 
 // The quotation's own figures, to compare with the invoice's.

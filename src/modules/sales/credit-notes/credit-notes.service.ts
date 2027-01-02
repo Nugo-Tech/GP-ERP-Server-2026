@@ -49,6 +49,8 @@ const detailInclude = {
       city: true,
       district: true,
       country: true,
+      contactPerson: true,
+      contactPhones: true,
       vatNumber: true,
       tinNumber: true,
     },
@@ -57,11 +59,20 @@ const detailInclude = {
     where: { isDeleted: false },
     orderBy: { lineNo: "asc" },
     include: {
-      product: { select: { sku: true, title: true, imageUrl: true } },
+      product: { select: { sku: true, title: true, description: true, imageUrl: true, category: { select: { name: true } } } },
       serialItems: {
         where: { isDeleted: false },
         orderBy: { id: "asc" },
-        select: { serialItem: { select: { id: true, serialNumber: true, palletNumber: true } } },
+        select: {
+          serialItem: {
+            select: {
+              id: true,
+              serialNumber: true,
+              palletNumber: true,
+              accessories: { where: { isDeleted: false }, select: { serialNumber: true, accessory: { select: { name: true } } } },
+            },
+          },
+        },
       },
     },
   },

@@ -138,7 +138,14 @@ describe("the statuses", () => {
 
 describe("the bodies", () => {
   it("creates with only the repair, and an edit never resets what isn't sent", () => {
-    expect(createRepairQuotationBody.parse({ repairId: 1 })).toEqual({ repairId: 1, validUntil: null, notes: null, terms: null, prices: [] })
+    expect(createRepairQuotationBody.parse({ repairId: 1 })).toEqual({
+      repairId: 1,
+      validUntil: null,
+      paymentTerms: "cashOnDelivery",
+      notes: null,
+      terms: null,
+      prices: [],
+    })
     expect(updateRepairQuotationBody.parse({ notes: "Call first" })).toEqual({ notes: "Call first" })
   })
 

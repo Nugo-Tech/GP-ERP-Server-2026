@@ -4,7 +4,7 @@ import { createUserBody, listUsersQuery, updateUserBody, user, userIdParams, use
 import { createUser, deactivateUser, getUser, listUsers, updateUser } from "./users.service.js"
 
 // Every user can be seen with USERS.VIEW; creating and editing are limited to the users in the caller's branch
-// (modules/admin/roles/roles.service.access.ts), plus the caller's own name, email and password.
+// (modules/admin/roles/roles.service.access.ts), plus the caller's own name, email, phone and password.
 const routes: FastifyPluginAsyncZod = async (app) => {
   app.get(
     "/",

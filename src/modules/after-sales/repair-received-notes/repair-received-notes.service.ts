@@ -37,11 +37,13 @@ type UnitWithSale = Prisma.SerialItemGetPayload<{ select: typeof unitWithSaleSel
 const CLOCK_SLACK_MS = 5 * 60_000
 
 const person = { select: { id: true, name: true } } as const
+// The phone and email are printed.
+const technician = { select: { id: true, name: true, phone: true, email: true } } as const
 const customerSummary = { select: { id: true, code: true, name: true } } as const
 
 const noteSummaryInclude = {
   customer: customerSummary,
-  receivedBy: person,
+  receivedBy: technician,
   creator: person,
   items: { where: { isDeleted: false }, orderBy: { lineNo: "asc" }, select: { model: true, serialNumber: true } },
 } satisfies Prisma.RepairReceivedNoteInclude
